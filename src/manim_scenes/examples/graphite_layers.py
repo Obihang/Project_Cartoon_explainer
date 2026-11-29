@@ -64,7 +64,7 @@ class GraphiteLayersScene(Scene):
     """3 stacked hexagonal sheets with solid in-plane bonds and dashed interlayer links."""
 
     def __init__(self, duration: float = 6.0, aspect: str = "9:16", show_labels: bool = False, **kwargs):
-        self.duration = max(1.0, float(duration))
+        self.target_duration = max(1.0, float(duration))
         self.aspect = aspect
         self.show_labels = show_labels
         super().__init__(**kwargs)
@@ -89,15 +89,15 @@ class GraphiteLayersScene(Scene):
         fit_safe_stage(all_group, aspect=self.aspect)
 
         elapsed = 0.0
-        t1 = min(1.5, self.duration * 0.28)
+        t1 = min(1.5, self.target_duration * 0.28)
         self.play(FadeIn(sheet_bot), FadeIn(sheet_mid), FadeIn(sheet_top), run_time=t1)
         elapsed += t1
 
-        t2 = min(1.0, self.duration * 0.18)
+        t2 = min(1.0, self.target_duration * 0.18)
         self.play(Create(weak_links), run_time=t2)
         elapsed += t2
 
-        rem = max(0.0, self.duration - elapsed)
+        rem = max(0.0, self.target_duration - elapsed)
         if rem > 0.6:
             slide_t = min(1.8, (rem - 0.15) * 0.5)
             self.play(
@@ -108,6 +108,6 @@ class GraphiteLayersScene(Scene):
             )
             elapsed += slide_t
 
-        pad = max(0.0, self.duration - elapsed)
+        pad = max(0.0, self.target_duration - elapsed)
         if pad > 0:
             self.wait(pad)

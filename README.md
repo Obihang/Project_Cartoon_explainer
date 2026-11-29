@@ -38,16 +38,35 @@ Use `--draft` for fast half-resolution (`540x960` or `960x540`) 20 fps preview r
 python main.py --topic "How diamond and graphite are both pure carbon" --draft
 ```
 
-## Manim Scenes (Optional)
+## Manim Templates (Optional)
 
 Install Manim Community Edition (requires system `pkg-config`, `libcairo2-dev`, and `libpango1.0-dev` on Linux; no LaTeX required):
 ```bash
 pip install -r requirements-manim.txt
 ```
 
-Render Manim scenes (`diamond_lattice`, `graphite_layers`, `bonds_compare`) in draft mode, or combine them with Google Flow `--clips` for non-Manim scenes:
+| Template | Key Params | Use Case |
+| --- | --- | --- |
+| `flow_diagram` | `nodes`, `edges`, `highlight_order` | Pipelines, step-by-step processes |
+| `cycle_diagram` | `steps` | Repeating cycles (water, feedback) |
+| `comparison` | `left_title`, `right_title`, `left_items`, `right_items` | Side-by-side contrasts |
+| `bar_chart` | `labels`, `values`, `unit`, `highlight_index` | Revenue, metrics, rankings |
+| `line_chart` | `x_labels`, `series` | Trends over time |
+| `timeline` | `events` (`year`, `label`) | Historical or roadmap milestones |
+| `big_number` | `prefix`, `value`, `suffix`, `caption` | Single headline stat |
+| `network_graph` | `nodes`, `edges`, `highlight_path` | Architectures, connected nodes |
+| `wave` | `amplitude`, `frequency`, `count`, `color` | Physics, signals, audio waves |
+| `orbit` | `central_label`, `bodies` (`name`, `radius`, `speed`) | Astronomy, atomic shells |
+| `grid_pattern` | `kind` (`square`/`hex`), `rows`, `cols`, `highlight_cells` | Lattices, matrices, chip arrays |
+
+Preview any template as a 6-frame contact sheet:
 ```bash
-python main.py --topic "How diamond and graphite are both pure carbon" --manim-scenes --draft
+python -m src.manim_scenes.preview --template bar_chart --params '{"labels":["Q1","Q2"],"values":[3,5]}' --draft
+```
+
+Render Manim scenes in a full video or combine with Google Flow `--clips`:
+```bash
+python main.py --topic "How company revenue grew in 2024" --manim-scenes --draft
 python main.py --topic "How diamond and graphite are both pure carbon" --plan "<work_dir>/scene_plan.json" --manim-scenes --clips "<work_dir>/flow_export/clips"
 ```
 

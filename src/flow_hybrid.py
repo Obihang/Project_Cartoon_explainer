@@ -212,9 +212,11 @@ def export_flow_package(
     for idx, scene in enumerate(scenes):
         sid = scene.get("id", idx + 1)
         if str(scene.get("renderer") or "").lower() == "manim":
+            vis = scene.get("visual") or {}
+            tpl = vis.get("template", "") if isinstance(vis, dict) else ""
             lines.extend(
                 [
-                    f"## Scene {sid} (Handled by Manim `{scene.get('manim_template', '')}` — skipped for Flow)",
+                    f"## Scene {sid} (Handled by Manim `{tpl}` — skipped for Flow)",
                     "",
                 ]
             )

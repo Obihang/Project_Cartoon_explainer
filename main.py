@@ -30,18 +30,17 @@ def select_scene_clip_sources(
     manim_clips: list[Path | None] | None = None,
     manim_enabled: bool = False,
 ) -> tuple[list[Path | None], list[str]]:
-    """Select per-scene clip path and source label ('manim', 'flow', or 'python')."""
+    """Select per-scene clip path and source label: manim (valid) > flow > python."""
     selected_paths: list[Path | None] = []
     source_labels: list[str] = []
     for idx, scene in enumerate(scenes):
-        renderer = str(scene.get("renderer") or "python").lower()
         m_clip = manim_clips[idx] if manim_clips and idx < len(manim_clips) else None
         f_clip = flow_clips[idx] if flow_clips and idx < len(flow_clips) else None
 
-        if manim_enabled and renderer == "manim" and m_clip is not None:
+        if manim_enabled and m_clip is not None:
             selected_paths.append(m_clip)
             source_labels.append("manim")
-        elif renderer != "manim" and f_clip is not None:
+        elif f_clip is not None:
             selected_paths.append(f_clip)
             source_labels.append("flow")
         else:
@@ -177,21 +176,31 @@ def run_pipeline(
     if manim_enabled:
         print("[4.6/6] Rendering Manim scenes...")
         manim_dir = work_dir / "manim_clips"
+        manim_cache_dir = Path(paths_cfg["workspace_dir"]) / "cache" / "manim"
         for idx, scene in enumerate(plan["scenes"]):
-            if str(scene.get("renderer") or "").lower() == "manim" and scene.get("manim_template"):
+            vis = scene.get("visual") if isinstance(scene.get("visual"), dict) else {}
+            tpl = str(vis.get("template") or "").strip().lower()
+            if str(scene.get("renderer") or "").lower() == "manim" and tpl:
                 sid = scene.get("id", idx + 1)
                 s_start, s_end = scene_timings[idx]
                 dur = max(1.0, s_end - s_start)
                 out_mp4 = manim_dir / f"scene_{sid}.mp4"
                 try:
                     from src.manim_scenes.render import render_manim_scene
+                    from src.manim_scenes.schema import validate_visual_params
 
+                    valid_params = validate_visual_params(tpl, vis.get("params"))
+                    if valid_params is None:
+                        print(f"      Warning: invalid Manim params for scene {sid} ('{tpl}'); falling back.")
+                        continue
                     render_manim_scene(
-                        template=scene["manim_template"],
+                        template=tpl,
                         duration=dur,
                         out_path=out_mp4,
                         aspect=aspect,
                         draft=draft,
+                        params=valid_params,
+                        cache_dir=manim_cache_dir,
                     )
                     manim_clips[idx] = out_mp4
                 except Exception as exc:

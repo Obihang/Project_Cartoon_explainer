@@ -12,6 +12,7 @@ from main import select_scene_clip_sources
 from src.animator import _compile_scene_drawer, _load_font, _validate_draw_code_ast
 from src.flow_hybrid import build_scene_flow_prompt, format_style_bible_text
 from src.lipsync import _smooth_visemes
+from src.manim_scenes.schema import TEMPLATE_NAMES, validate_visual_params
 from src.planner import _normalize_plan
 from src.stt_subtitles import write_animated_ass_subtitles
 
@@ -210,29 +211,71 @@ def test_normalize_plan_emphasis_words():
     assert plan["scenes"][0]["emphasis_words"] == ["diamond", "rigid", "graphite"]
 
 
-def test_normalize_plan_renderer_and_manim_template():
+def test_normalize_plan_visual_field():
     raw = {
         "title": "Test",
         "scenes": [
-            {"id": 1, "narration": "Diamond lattice.", "renderer": "manim", "manim_template": "diamond_lattice"},
-            {"id": 2, "narration": "Bad template.", "renderer": "manim", "manim_template": "invalid_tpl"},
-            {"id": 3, "narration": "Bad renderer.", "renderer": "unreal", "manim_template": "graphite_layers"},
+            {
+                "id": 1,
+                "narration": "Revenue grew.",
+                "renderer": "manim",
+                "visual": {"template": "bar_chart", "params": {"labels": ["Q1", "Q2"], "values": [10, 20]}},
+            },
+            {
+                "id": 2,
+                "narration": "Bad params.",
+                "renderer": "manim",
+                "visual": {"template": "bar_chart", "params": {"labels": ["OnlyOne"], "values": [0]}},
+            },
+            {
+                "id": 3,
+                "narration": "Bad template.",
+                "renderer": "manim",
+                "visual": {"template": "unknown_tpl", "params": {}},
+            },
             {"id": 4, "narration": "Flow scene.", "renderer": "flow"},
         ],
     }
-    plan = _normalize_plan(raw, topic="Carbon", max_scenes=4)
+    plan = _normalize_plan(raw, topic="Finance", max_scenes=4)
     assert plan["scenes"][0]["renderer"] == "manim"
-    assert plan["scenes"][0]["manim_template"] == "diamond_lattice"
+    assert plan["scenes"][0]["visual"]["template"] == "bar_chart"
     assert plan["scenes"][1]["renderer"] == "python"
-    assert plan["scenes"][1]["manim_template"] == ""
+    assert plan["scenes"][1]["visual"] == {"template": "", "params": {}}
     assert plan["scenes"][2]["renderer"] == "python"
-    assert plan["scenes"][2]["manim_template"] == "graphite_layers"
+    assert plan["scenes"][2]["visual"] == {"template": "", "params": {}}
     assert plan["scenes"][3]["renderer"] == "flow"
+
+
+def test_schema_validators_all_templates():
+    sample_cases = {
+        "flow_diagram": {"nodes": ["A", "B", "C", "D", "E", "F", "G"], "edges": [[0, 1], [9, 9]], "highlight_order": [0, 99]},
+        "cycle_diagram": {"steps": ["One", "Two", "Three", "Four"]},
+        "comparison": {"left_title": "Left", "right_title": "Right", "left_items": ["L1"], "right_items": ["R1"]},
+        "bar_chart": {"labels": ["A", "B"], "values": [float("nan"), 10], "highlight_index": 99},
+        "line_chart": {"x_labels": ["2020", "2021"], "series": [{"name": "Rev", "values": [5, 12]}]},
+        "timeline": {"events": [{"year": "2020", "label": "Start"}, {"year": "2022", "label": "Mid"}, {"year": "2024", "label": "Now"}]},
+        "big_number": {"prefix": "$", "value": -42, "suffix": "M", "caption": "Total Revenue"},
+        "network_graph": {"nodes": ["N1", "N2", "N3"], "edges": [[0, 1], [1, 2], [0, 99]], "highlight_path": [0, 2, 55]},
+        "wave": {"amplitude": 99.0, "frequency": -5.0, "count": 9, "color": "bad"},
+        "orbit": {"central_label": "Sun", "bodies": [{"name": "Earth", "radius": 1.5, "speed": 1.2}]},
+        "grid_pattern": {"kind": "hex", "rows": 10, "cols": 10, "highlight_cells": [[0, 0], [99, 99]]},
+    }
+    assert set(sample_cases.keys()) == set(TEMPLATE_NAMES)
+
+    for tpl, params in sample_cases.items():
+        res = validate_visual_params(tpl, params)
+        assert res is not None, f"{tpl} failed valid-with-edge-cases test"
+        assert validate_visual_params(tpl, {}) is None or tpl in ("wave", "grid_pattern")
+        assert validate_visual_params(tpl, "not-a-dict") is None
+
+    assert validate_visual_params("bar_chart", sample_cases["bar_chart"])["highlight_index"] == 1
+    assert validate_visual_params("big_number", sample_cases["big_number"])["value"] == 42.0
+    assert validate_visual_params("wave", sample_cases["wave"])["color"] == "#38BDF8"
 
 
 def test_select_scene_clip_sources():
     scenes = [
-        {"id": 1, "renderer": "manim", "manim_template": "diamond_lattice"},
+        {"id": 1, "renderer": "manim"},
         {"id": 2, "renderer": "flow"},
         {"id": 3, "renderer": "python"},
     ]
@@ -248,20 +291,48 @@ def test_select_scene_clip_sources():
     assert labels == ["manim", "flow", "python"]
     assert paths == [m1, f2, None]
 
-    # When Manim is disabled, a Flow clip still does NOT override a renderer="manim" scene
+    # When Manim is disabled, Flow clip can still be used if present
     paths2, labels2 = select_scene_clip_sources(
         scenes,
         flow_clips=[f1, f2, None],
         manim_clips=[None, None, None],
         manim_enabled=False,
     )
-    assert labels2 == ["python", "flow", "python"]
-    assert paths2 == [None, f2, None]
+    assert labels2 == ["flow", "flow", "python"]
+    assert paths2 == [f1, f2, None]
+
+
+MANIM_SAMPLE_PARAMS = [
+    ("flow_diagram", {"nodes": ["Input", "Process", "Output"], "edges": [[0, 1], [1, 2]]}),
+    ("cycle_diagram", {"steps": ["Plan", "Build", "Test"]}),
+    ("comparison", {"left_title": "Old", "right_title": "New", "left_items": ["Slow"], "right_items": ["Fast"]}),
+    ("bar_chart", {"labels": ["A", "B"], "values": [3, 5], "unit": "x", "highlight_index": 1}),
+    ("line_chart", {"x_labels": ["2022", "2023", "2024"], "series": [{"name": "Growth", "values": [10, 20, 35]}]}),
+    ("timeline", {"events": [{"year": "2020", "label": "Alpha"}, {"year": "2022", "label": "Beta"}, {"year": "2024", "label": "Launch"}]}),
+    ("big_number", {"prefix": "$", "value": 99, "suffix": "M", "caption": "Revenue"}),
+    ("network_graph", {"nodes": ["Web", "API", "DB"], "edges": [[0, 1], [1, 2]]}),
+    ("wave", {"amplitude": 1.0, "frequency": 2.0, "count": 2, "color": "#38BDF8"}),
+    ("orbit", {"central_label": "Sun", "bodies": [{"name": "Earth", "radius": 1.5, "speed": 1.2}]}),
+    ("grid_pattern", {"kind": "hex", "rows": 3, "cols": 4, "highlight_cells": [[0, 0], [1, 1]]}),
+]
 
 
 @pytest.mark.skipif(importlib.util.find_spec("manim") is None, reason="manim not installed")
-def test_manim_render_if_installed(tmp_path):
+@pytest.mark.parametrize("template,params", MANIM_SAMPLE_PARAMS)
+def test_manim_library_render_draft_and_safe_bottom(tmp_path, template, params):
+    import subprocess
+    import imageio_ffmpeg
+    import numpy as np
+    from PIL import Image
     from src.manim_scenes.render import render_manim_scene
 
-    out = render_manim_scene("diamond_lattice", duration=2.0, out_path=tmp_path / "d.mp4", aspect="9:16", draft=True)
+    out = render_manim_scene(template, duration=2.0, out_path=tmp_path / f"{template}.mp4", aspect="9:16", draft=True, params=params)
     assert out.exists() and out.stat().st_size > 0
+
+    exe = imageio_ffmpeg.get_ffmpeg_exe()
+    png = tmp_path / f"{template}_mid.png"
+    subprocess.run([exe, "-y", "-loglevel", "error", "-ss", "1.0", "-i", str(out), "-frames:v", "1", str(png)], check=True)
+    arr = np.array(Image.open(png).convert("RGB"), dtype=np.int16)
+    bottom = arr[int(arr.shape[0] * 0.75) :, :, :]
+    bg = np.array([15, 23, 42], dtype=np.int16)
+    assert np.max(np.abs(bottom - bg)) < 12

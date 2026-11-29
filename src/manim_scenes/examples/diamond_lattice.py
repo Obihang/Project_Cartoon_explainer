@@ -26,7 +26,7 @@ class DiamondLatticeScene(Scene):
     """Builds a tetrahedral diamond network outward from one atom, then rotates."""
 
     def __init__(self, duration: float = 6.0, aspect: str = "9:16", show_labels: bool = False, **kwargs):
-        self.duration = max(1.0, float(duration))
+        self.target_duration = max(1.0, float(duration))
         self.aspect = aspect
         self.show_labels = show_labels
         super().__init__(**kwargs)
@@ -79,24 +79,24 @@ class DiamondLatticeScene(Scene):
         fit_safe_stage(full_group, aspect=self.aspect)
 
         elapsed = 0.0
-        t_step1 = min(0.6, self.duration * 0.12)
+        t_step1 = min(0.6, self.target_duration * 0.12)
         self.play(GrowFromCenter(core_dot), run_time=t_step1)
         elapsed += t_step1
 
-        t_step2 = min(1.3, self.duration * 0.24)
+        t_step2 = min(1.3, self.target_duration * 0.24)
         self.play(*(Create(b) for b in s1_bonds), *(GrowFromCenter(d) for d in s1_dots), run_time=t_step2)
         elapsed += t_step2
 
-        t_step3 = min(1.4, self.duration * 0.24)
+        t_step3 = min(1.4, self.target_duration * 0.24)
         self.play(*(Create(b) for b in s2_bonds), *(GrowFromCenter(d) for d in s2_dots), run_time=t_step3)
         elapsed += t_step3
 
-        rem = max(0.0, self.duration - elapsed)
+        rem = max(0.0, self.target_duration - elapsed)
         if rem > 0.35:
             rot_time = rem - 0.15
             self.play(Rotate(full_group, angle=0.65, axis=UP), run_time=rot_time)
             elapsed += rot_time
 
-        pad = max(0.0, self.duration - elapsed)
+        pad = max(0.0, self.target_duration - elapsed)
         if pad > 0:
             self.wait(pad)

@@ -28,7 +28,7 @@ class BondsCompareScene(Scene):
     """Side-by-side comparison of rigid tetrahedral network vs. stacked hexagonal layers."""
 
     def __init__(self, duration: float = 6.0, aspect: str = "9:16", show_labels: bool = False, **kwargs):
-        self.duration = max(1.0, float(duration))
+        self.target_duration = max(1.0, float(duration))
         self.aspect = aspect
         self.show_labels = show_labels
         super().__init__(**kwargs)
@@ -85,15 +85,15 @@ class BondsCompareScene(Scene):
         fit_safe_stage(stage, aspect=self.aspect)
 
         elapsed = 0.0
-        t1 = min(1.5, self.duration * 0.28)
+        t1 = min(1.5, self.target_duration * 0.28)
         self.play(Create(left_group), Create(divider), run_time=t1)
         elapsed += t1
 
-        t2 = min(1.5, self.duration * 0.28)
+        t2 = min(1.5, self.target_duration * 0.28)
         self.play(FadeIn(right_group), run_time=t2)
         elapsed += t2
 
-        rem = max(0.0, self.duration - elapsed)
+        rem = max(0.0, self.target_duration - elapsed)
         if rem > 0.4:
             pulse_t = min(1.5, rem - 0.15)
             self.play(
@@ -103,6 +103,6 @@ class BondsCompareScene(Scene):
             )
             elapsed += pulse_t
 
-        pad = max(0.0, self.duration - elapsed)
+        pad = max(0.0, self.target_duration - elapsed)
         if pad > 0:
             self.wait(pad)

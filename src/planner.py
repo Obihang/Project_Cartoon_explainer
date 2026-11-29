@@ -8,6 +8,8 @@ from typing import Any
 from google import genai
 from google.genai import types
 
+from src.manim_scenes.schema import TEMPLATE_NAMES, validate_visual_params
+
 DEFAULT_MODEL = "gemini-3.5-flash-lite"
 
 SYSTEM_PROMPT = """You are an expert 2D animated science & explainer video director.
@@ -26,7 +28,7 @@ Return ONLY valid JSON matching this schema:
       "accent_color": "#38BDF8",
       "emphasis_words": ["key1", "key2"],
       "renderer": "python",
-      "manim_template": "",
+      "visual": {"template": "", "params": {}},
       "visual_type": "concept_flow",
       "items": ["Fallback 1", "Fallback 2"],
       "draw_code": "def draw_scene(draw, t, dur, w, h, fx):\n    # Custom Pillow + math animation code here\n    pass"
@@ -53,7 +55,19 @@ CRITICAL RULES for `draw_code`:
 6. All coordinates passed to `draw.*` or `fx[...]` MUST be `int(...)` or `float(...)`—never `None` or out-of-order `(x1 < x0)`.
 7. "emotion" MUST be one of: "explaining", "excited", "thinking", "pointing", "confused".
 8. "emphasis_words" MUST be a list of up to 3 key words from that scene's narration.
-9. "renderer" MUST be "manim", "flow", or "python". Choose "manim" with "manim_template" ("diamond_lattice", "graphite_layers", or "bonds_compare") ONLY when the scene shows crystal/lattice/layer/bond structure that one of those templates matches; otherwise use "flow" for atmospheric visuals or "python" for custom 2D diagrams.
+9. "renderer" MUST be "manim", "flow", or "python". Choose "manim" with a "visual" template ONLY when it genuinely shows the narration's content; otherwise use "flow" for atmospheric visuals or "python" for custom 2D diagrams.
+10. General Manim "visual" templates and params schema (keep all labels <= 3 words):
+    - flow_diagram: {"nodes":["Step A","Step B","Step C"],"edges":[[0,1],[1,2]],"highlight_order":[0,1,2]} (e.g. tech: CI/CD pipeline)
+    - cycle_diagram: {"steps":["Evaporate","Condense","Precipitate"]} (e.g. science: water cycle)
+    - comparison: {"left_title":"Fission","right_title":"Fusion","left_items":["Splits nuclei"],"right_items":["Joins nuclei"]} (e.g. science)
+    - bar_chart: {"labels":["Q1","Q2","Q3"],"values":[12,18,27],"unit":"M","highlight_index":2} (e.g. finance: revenue)
+    - line_chart: {"x_labels":["2022","2023","2024"],"series":[{"name":"Users","values":[10,25,60]}]} (e.g. tech growth)
+    - timeline: {"events":[{"year":"1969","label":"Moon Landing"},{"year":"1990","label":"Web Born"},{"year":"2023","label":"AI Boom"}]} (e.g. history)
+    - big_number: {"prefix":"$","value":4.2,"suffix":"B","caption":"Market Size"} (e.g. finance)
+    - network_graph: {"nodes":["Client","API","DB"],"edges":[[0,1],[1,2]],"highlight_path":[0,1,2]} (e.g. tech architecture)
+    - wave: {"amplitude":1.0,"frequency":2.0,"count":2,"color":"#38BDF8"} (e.g. physics sound/light waves)
+    - orbit: {"central_label":"Sun","bodies":[{"name":"Earth","radius":1.5,"speed":1.4},{"name":"Mars","radius":2.3,"speed":0.9}]} (e.g. astronomy)
+    - grid_pattern: {"kind":"hex","rows":3,"cols":4,"highlight_cells":[[0,1],[1,2]]} (e.g. materials/chip cells)
 """
 
 
@@ -71,7 +85,6 @@ def _normalize_plan(raw: dict[str, Any], topic: str, max_scenes: int) -> dict[st
     valid_emotions = {"explaining", "excited", "thinking", "pointing", "confused"}
     valid_visuals = {"concept_flow", "comparison", "diagram_nodes", "highlight_text"}
     valid_renderers = {"flow", "manim", "python"}
-    valid_manim_templates = {"diamond_lattice", "graphite_layers", "bonds_compare"}
 
     scenes = []
     for idx, scene in enumerate((raw.get("scenes") or [])[:max_scenes], start=1):
@@ -97,11 +110,19 @@ def _normalize_plan(raw: dict[str, Any], topic: str, max_scenes: int) -> dict[st
         renderer = str(scene.get("renderer") or "python").strip().lower()
         if renderer not in valid_renderers:
             renderer = "python"
-        manim_template = str(scene.get("manim_template") or "").strip().lower()
-        if manim_template not in valid_manim_templates:
-            manim_template = ""
-        if renderer == "manim" and not manim_template:
-            renderer = "python"
+
+        raw_visual = scene.get("visual") if isinstance(scene.get("visual"), dict) else {}
+        v_template = str(raw_visual.get("template") or "").strip().lower()
+        if v_template in TEMPLATE_NAMES:
+            v_params = validate_visual_params(v_template, raw_visual.get("params"))
+        else:
+            v_params = None
+
+        if v_params is None:
+            v_template = ""
+            v_params = {}
+            if renderer == "manim":
+                renderer = "python"
 
         scenes.append(
             {
@@ -115,7 +136,7 @@ def _normalize_plan(raw: dict[str, Any], topic: str, max_scenes: int) -> dict[st
                 "accent_color": accent,
                 "emphasis_words": emphasis_words,
                 "renderer": renderer,
-                "manim_template": manim_template,
+                "visual": {"template": v_template, "params": v_params},
                 "draw_code": str(scene.get("draw_code") or "").strip(),
             }
         )
