@@ -1,0 +1,43 @@
+# Project_Cartoon_explainer Configuration
+
+video:
+  aspect_ratio: "9:16"        # "9:16" (Shorts/Reels) or "16:9" (YouTube)
+  fps: 30
+  background_color: "#0F172A" # Deep slate blue
+
+llm:
+  provider: "gemini"
+  model: "gemini-3.5-flash-lite" # Free-tier friendly model
+  max_scenes: 4
+
+tts:
+  engine: "kokoro"            # "kokoro" (local CPU), "piper" (local CPU), or "edge" (cloud free)
+  kokoro_voice: "af_heart"    # Natural female voice; e.g. "am_michael" for male
+  edge_voice: "en-US-GuyNeural"
+  speed: 1.05
+
+stt:
+  model_size: "tiny"          # "tiny" or "base" (fast on CPU)
+  compute_type: "int8"
+
+subtitles:
+  enabled: true
+  words_per_line: 4
+  font_size: 56
+  primary_color: "&H00FFFFFF"   # White
+  highlight_color: "&H0000D4FF" # Gold/Yellow highlight
+
+character:
+  enabled: true
+  scale_height_ratio: 0.22    # Character height relative to video height
+  position: "bottom_right"    # "bottom_right" or "bottom_left"
+  blink_interval_sec: 3.5
+
+audio:
+  bgm_volume: 0.12
+
+paths:
+  workspace_dir: "workspace"
+  output_dir: "final_results"
+  character_dir: "assets/character/scientist_1"
+  bgm_dir: "assets/bgm"

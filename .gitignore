@@ -1,0 +1,19 @@
+# Python
+.venv/
+__pycache__/
+*.pyc
+*.pyo
+.Python
+
+# Secrets
+.env
+
+# Generated media & workspace
+workspace/
+final_results/*.mp4
+final_results/*.mov
+assets/models/
+*.wav
+*.mp3
+*.srt
+*.ass

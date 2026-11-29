@@ -1,0 +1,152 @@
+"""Scene & custom 2D animation code generator using Gemini Free Tier."""
+
+import json
+import os
+import re
+from typing import Any
+
+from google import genai
+from google.genai import types
+
+DEFAULT_MODEL = "gemini-3.5-flash-lite"
+
+SYSTEM_PROMPT = """You are an expert 2D animated science & explainer video director.
+Given a topic, create a 4-scene animated video plan where EVERY scene has custom Python Pillow drawing code that visually animates the actual subject (e.g., atoms bonding, crystal lattices forming, sliding layers, moving particles, waves, gears, orbits)—NEVER boxes, bullet lists, or PowerPoint-style cards.
+
+Return ONLY valid JSON matching this schema:
+{
+  "title": "Short catchy video title",
+  "scenes": [
+    {
+      "id": 1,
+      "narration": "1 to 2 crisp, conversational spoken sentences explaining this part.",
+      "emotion": "explaining",
+      "heading": "Internal label only",
+      "flow_prompt": "Detailed 4-5 sentence visual prompt for Google Flow / Veo describing exact objects, shapes, colors, lighting, camera movement, and continuous animation in a clean 2D cartoon science explainer style (leaving bottom-right clear, zero text/letters).",
+      "accent_color": "#38BDF8",
+      "visual_type": "concept_flow",
+      "items": ["Fallback 1", "Fallback 2"],
+      "draw_code": "def draw_scene(draw, t, dur, w, h, fx):\n    # Custom Pillow + math animation code here\n    pass"
+    }
+  ]
+}
+
+CRITICAL RULES for `draw_code`:
+1. `draw_code` MUST define `def draw_scene(draw, t, dur, w, h, fx):` using only `draw` (PIL ImageDraw.Draw), `math`, `t` (elapsed seconds in this scene, 0..dur), `dur` (scene duration in seconds), `w` (width, e.g. 1080), `h` (height, e.g. 1920), and `fx` (helper dict).
+2. Safe animation stage: x from `int(w*0.08)` to `int(w*0.92)`, y from `int(h*0.08)` to `int(h*0.58)` (no scene title is drawn, so you have the full upper stage!).
+3. NEVER draw generic text boxes or `glow_rect` cards! Draw actual physical figures, atoms, bonds, rings, waves, and moving parts.
+4. CONTINUOUS MOTION IS MANDATORY: Nothing should stay frozen!
+   - Use `t / dur` (0..1) and `math.sin(t * 3.0)` / `math.cos(t * 2.5)` so atoms, particles, and layers **keep moving, vibrating, orbiting, or sliding throughout the entire scene**.
+   - Example: atoms oscillate gently around their lattice positions, bonds sequentially grow (`progress=fx["clamp"]((t-0.3*i)/0.6)`), layers glide apart, or camera/scale gently zooms.
+5. Available `fx` helpers:
+   - `fx["ease"](x)` -> smooth 0..1 ease-out cubic
+   - `fx["clamp"](x)` -> clamps to 0..1
+   - `fx["atom"](cx, cy, r, label, color_rgb)` -> 3D-shaded glowing atom/sphere with label
+   - `fx["bond"](x1, y1, x2, y2, color_rgb, width=6, dashed=False, progress=1.0)` -> animated chemical/structural bond
+   - `fx["ring"](cx, cy, r, sides=6, rotation=0.0, color_rgb=(56,189,248), width=5)` -> animated polygon/hexagon/crystal ring
+   - `fx["wave"](x0, y0, x1, amp, freq, phase, color_rgb=(56,189,248), width=5)` -> animated sine wave / energy pulse
+   - `fx["label"](cx, cy, text, color_rgb=(248,250,252), size="body")` -> crisp centered text ("title", "body", or "small")
+   - `fx["arrow"](x1, y1, x2, y2, color_rgb, progress=1.0)` -> animated force/motion arrow
+6. All coordinates passed to `draw.*` or `fx[...]` MUST be `int(...)` or `float(...)`—never `None` or out-of-order `(x1 < x0)`.
+7. "emotion" MUST be one of: "explaining", "excited", "thinking", "pointing".
+"""
+
+
+def _extract_json(text: str) -> dict[str, Any]:
+    """Extract JSON object from model response, stripping markdown fences if present."""
+    cleaned = text.strip()
+    fence_match = re.search(r"```(?:json)?\s*(\{.*\})\s*```", cleaned, re.DOTALL)
+    if fence_match:
+        cleaned = fence_match.group(1)
+    return json.loads(cleaned)
+
+
+def _normalize_plan(raw: dict[str, Any], topic: str, max_scenes: int) -> dict[str, Any]:
+    """Validate and normalize scene plan fields with safe defaults."""
+    valid_emotions = {"explaining", "excited", "thinking", "pointing"}
+    valid_visuals = {"concept_flow", "comparison", "diagram_nodes", "highlight_text"}
+
+    scenes = []
+    for idx, scene in enumerate((raw.get("scenes") or [])[:max_scenes], start=1):
+        narration = str(scene.get("narration") or "").strip()
+        if not narration:
+            continue
+        emotion = str(scene.get("emotion") or "explaining").lower()
+        if emotion not in valid_emotions:
+            emotion = "explaining"
+        visual_type = str(scene.get("visual_type") or "concept_flow").lower()
+        if visual_type not in valid_visuals:
+            visual_type = "concept_flow"
+        items = [str(item).strip() for item in (scene.get("items") or []) if str(item).strip()]
+        if not items:
+            items = [topic[:28], "Key Idea"]
+        accent = str(scene.get("accent_color") or "#38BDF8")
+        if not re.match(r"^#[0-9A-Fa-f]{6}$", accent):
+            accent = "#38BDF8"
+
+        scenes.append(
+            {
+                "id": idx,
+                "narration": narration,
+                "emotion": emotion,
+                "visual_type": visual_type,
+                "heading": str(scene.get("heading") or f"Part {idx}").strip()[:40],
+                "flow_prompt": str(scene.get("flow_prompt") or "").strip(),
+                "items": items[:4],
+                "accent_color": accent,
+                "draw_code": str(scene.get("draw_code") or "").strip(),
+            }
+        )
+
+    if not scenes:
+        raise ValueError("LLM returned no usable scenes.")
+
+    return {
+        "title": str(raw.get("title") or topic).strip(),
+        "scenes": scenes,
+    }
+
+
+def generate_scene_plan(
+    topic: str,
+    model: str = DEFAULT_MODEL,
+    max_scenes: int = 4,
+    api_key: str | None = None,
+) -> dict[str, Any]:
+    """Generate a structured scene-by-scene custom animation and narration plan."""
+    key = api_key or os.environ.get("GEMINI_API_KEY", "").strip()
+    if not key:
+        raise RuntimeError("GEMINI_API_KEY is not set. Add it to .env or environment variables.")
+
+    client = genai.Client(api_key=key)
+    prompt = (
+        f"Create a {max_scenes}-scene animated explainer plan for: {topic}. "
+        "Write rich, concrete `draw_code` animations that visually show the real objects, "
+        "structures, and motion described in each scene's narration."
+    )
+
+    candidate_models = [model] + [
+        m for m in ("gemini-3.5-flash-lite", "gemini-3.6-flash", "gemini-3.8-flash") if m != model
+    ]
+    last_err: Exception | None = None
+    response = None
+    for candidate in candidate_models:
+        try:
+            response = client.models.generate_content(
+                model=candidate,
+                contents=prompt,
+                config=types.GenerateContentConfig(
+                    system_instruction=SYSTEM_PROMPT,
+                    temperature=0.7,
+                    response_mime_type="application/json",
+                ),
+            )
+            break
+        except Exception as exc:
+            last_err = exc
+            print(f"Model '{candidate}' unavailable ({exc}); trying next free-tier model...")
+    if response is None:
+        raise RuntimeError(f"All Gemini free-tier models failed: {last_err}")
+
+    raw_plan = _extract_json(response.text)
+    return _normalize_plan(raw_plan, topic=topic, max_scenes=max_scenes)
