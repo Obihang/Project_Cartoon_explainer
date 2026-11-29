@@ -111,16 +111,18 @@ def synthesize_scene_audio(
             return float(sf.info(str(output_wav)).duration)
         print(f"      [TTS] synthesizing ({cache_key[:8]})")
 
+    used_requested_engine = True
     if chosen == "kokoro":
         try:
             dur = _synthesize_kokoro(text, output_wav, kokoro_voice, speed, models_dir)
         except Exception as exc:
             print(f"Kokoro TTS failed ({exc}); falling back to Edge-TTS...")
+            used_requested_engine = False
             dur = _synthesize_edge(text, output_wav, edge_voice)
     else:
         dur = _synthesize_edge(text, output_wav, edge_voice)
 
-    if cached_wav is not None and output_wav.exists():
+    if used_requested_engine and cached_wav is not None and output_wav.exists():
         shutil.copy2(output_wav, cached_wav)
     return dur
 

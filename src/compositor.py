@@ -18,7 +18,7 @@ def compose_final_video(
     ffmpeg_exe = imageio_ffmpeg.get_ffmpeg_exe()
     output_mp4.parent.mkdir(parents=True, exist_ok=True)
 
-    cmd = [ffmpeg_exe, "-y", "-i", str(video_path), "-i", str(narration_wav)]
+    cmd = [ffmpeg_exe, "-y", "-loglevel", "error", "-nostats", "-i", str(video_path), "-i", str(narration_wav)]
     filter_parts: list[str] = []
 
     if subtitle_ass and subtitle_ass.exists():

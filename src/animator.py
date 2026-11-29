@@ -204,6 +204,9 @@ SAFE_BUILTINS = {
     "any": any,
     "all": all,
     "isinstance": isinstance,
+    "set": set,
+    "map": map,
+    "filter": filter,
 }
 
 FORBIDDEN_CALLS = {
@@ -536,6 +539,9 @@ def render_animated_video(
     cmd = [
         ffmpeg_exe,
         "-y",
+        "-loglevel",
+        "error",
+        "-nostats",
         "-f",
         "rawvideo",
         "-vcodec",
@@ -613,6 +619,7 @@ def render_animated_video(
                         custom_fn(draw, t_scene, scene_dur, width, height, fx)
                     except Exception as exc:
                         print(f"      Scene {active_idx + 1} draw_scene failed at t={t_scene:.2f}s ({exc}); using fallback diagram.")
+                        print(f"      Note: scene {active_idx + 1} switched to fallback mid-scene.")
                         scene_failed[active_idx] = True
                         _render_fallback_visuals(draw, scene, t_scene, scene_dur, width, height, fonts)
                 else:

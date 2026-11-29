@@ -122,7 +122,7 @@ def generate_viseme_timeline(wav_path: Path, fps: int = 30) -> list[str]:
     rhubarb_bin = shutil.which("rhubarb")
     if rhubarb_bin:
         try:
-            return _smooth_visemes(_analyze_rhubarb(wav_path, fps, duration, rhubarb_bin))
+            return _analyze_rhubarb(wav_path, fps, duration, rhubarb_bin)
         except Exception as exc:
             print(f"Rhubarb failed ({exc}); using built-in CPU viseme analyzer.")
 
