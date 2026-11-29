@@ -24,6 +24,32 @@ def _slugify(text: str) -> str:
     return slug[:40] or "explainer"
 
 
+def select_scene_clip_sources(
+    scenes: list[dict],
+    flow_clips: list[Path | None] | None = None,
+    manim_clips: list[Path | None] | None = None,
+    manim_enabled: bool = False,
+) -> tuple[list[Path | None], list[str]]:
+    """Select per-scene clip path and source label ('manim', 'flow', or 'python')."""
+    selected_paths: list[Path | None] = []
+    source_labels: list[str] = []
+    for idx, scene in enumerate(scenes):
+        renderer = str(scene.get("renderer") or "python").lower()
+        m_clip = manim_clips[idx] if manim_clips and idx < len(manim_clips) else None
+        f_clip = flow_clips[idx] if flow_clips and idx < len(flow_clips) else None
+
+        if manim_enabled and renderer == "manim" and m_clip is not None:
+            selected_paths.append(m_clip)
+            source_labels.append("manim")
+        elif renderer != "manim" and f_clip is not None:
+            selected_paths.append(f_clip)
+            source_labels.append("flow")
+        else:
+            selected_paths.append(None)
+            source_labels.append("python")
+    return selected_paths, source_labels
+
+
 def run_pipeline(
     topic: str,
     config_path: Path,
@@ -33,6 +59,7 @@ def run_pipeline(
     clips_dir: Path | None = None,
     character_override: str | None = None,
     draft: bool = False,
+    manim_scenes: bool = False,
 ) -> Path:
     load_dotenv()
     cfg = yaml.safe_load(config_path.read_text(encoding="utf-8"))
@@ -113,14 +140,17 @@ def run_pipeline(
             output_ass=work_dir / "subtitles.ass",
             video_width=width,
             video_height=height,
-            words_per_line=int(sub_cfg.get("words_per_line", 4)),
+            words_per_line=int(sub_cfg.get("words_per_line", 3)),
             font_size=sub_font_size,
             primary_color=sub_cfg.get("primary_color", "&H00FFFFFF"),
             highlight_color=sub_cfg.get("highlight_color", "&H0000D4FF"),
+            margin_v_ratio=float(sub_cfg.get("margin_v_ratio", 0.27)),
+            boxed=bool(sub_cfg.get("boxed", False)),
         )
 
     visemes = generate_viseme_timeline(combined_wav, fps=fps)
 
+    flow_cfg = cfg.get("flow", {})
     if export_flow:
         print("[5/5] Exporting Google Flow preliminary keyframes & prompts...")
         guide_path = export_flow_package(
@@ -131,16 +161,52 @@ def run_pipeline(
             export_dir=work_dir / "flow_export",
             aspect_ratio=aspect,
             bg_hex=video_cfg.get("background_color", "#0F172A"),
+            flow_style=str(flow_cfg.get("style", "flat2d")),
         )
         print(f"\nDONE! Google Flow export ready at: {guide_path}")
         return guide_path
 
-    scene_clip_paths: list[Path | None] | None = None
+    flow_clips: list[Path | None] | None = None
     if clips_dir and clips_dir.exists():
         print(f"[4.5/6] Loading Google Flow / custom scene clips from {clips_dir}...")
-        scene_clip_paths = resolve_flow_clips(clips_dir, len(plan["scenes"]))
-        for idx, cp in enumerate(scene_clip_paths, start=1):
-            print(f"      Scene {idx} clip: {cp.name if cp else 'none (using Python 2D animation)'}")
+        flow_clips = resolve_flow_clips(clips_dir, len(plan["scenes"]))
+
+    manim_cfg = cfg.get("manim", {})
+    manim_enabled = bool(manim_scenes or manim_cfg.get("enabled", False))
+    manim_clips: list[Path | None] = [None] * len(plan["scenes"])
+    if manim_enabled:
+        print("[4.6/6] Rendering Manim scenes...")
+        manim_dir = work_dir / "manim_clips"
+        for idx, scene in enumerate(plan["scenes"]):
+            if str(scene.get("renderer") or "").lower() == "manim" and scene.get("manim_template"):
+                sid = scene.get("id", idx + 1)
+                s_start, s_end = scene_timings[idx]
+                dur = max(1.0, s_end - s_start)
+                out_mp4 = manim_dir / f"scene_{sid}.mp4"
+                try:
+                    from src.manim_scenes.render import render_manim_scene
+
+                    render_manim_scene(
+                        template=scene["manim_template"],
+                        duration=dur,
+                        out_path=out_mp4,
+                        aspect=aspect,
+                        draft=draft,
+                    )
+                    manim_clips[idx] = out_mp4
+                except Exception as exc:
+                    print(f"      Warning: Manim render failed for scene {sid} ({exc}); falling back.")
+
+    scene_clip_paths, scene_sources = select_scene_clip_sources(
+        plan["scenes"],
+        flow_clips=flow_clips,
+        manim_clips=manim_clips,
+        manim_enabled=manim_enabled,
+    )
+    for idx, src_name in enumerate(scene_sources, start=1):
+        cp = scene_clip_paths[idx - 1]
+        detail = f" ({cp.name})" if cp else ""
+        print(f"      Scene {idx} source: {src_name}{detail}")
 
     print("[5/6] Rendering 2D animations + talking cartoon character...")
     char_cfg = cfg["character"]
@@ -162,6 +228,13 @@ def run_pipeline(
         scene_clip_paths=scene_clip_paths,
         speech_bubble_enabled=bool(char_cfg.get("speech_bubble", False)),
         resolution=(width, height),
+        flow_trim_start_sec=float(flow_cfg.get("trim_start_sec", 0.0)),
+        flow_crossfade_sec=float(flow_cfg.get("crossfade_sec", 0.0)),
+        char_pop_in=bool(char_cfg.get("pop_in", True)),
+        char_breathing=bool(char_cfg.get("breathing", True)),
+        char_random_blink=bool(char_cfg.get("random_blink", True)),
+        char_emphasis_bounce=bool(char_cfg.get("emphasis_bounce", True)),
+        char_outline=bool(char_cfg.get("outline", True)),
     )
 
     print("[6/6] Compositing final video with subtitles & audio...")
@@ -192,6 +265,7 @@ def main() -> None:
     parser.add_argument("--clips", default=None, help="Directory of Google Flow scene_1.mp4..scene_N.mp4 clips to composite")
     parser.add_argument("--character", default=None, help="Character pack name (e.g. scientist_1, mascot_1) or directory path")
     parser.add_argument("--draft", action="store_true", help="Fast half-res 20fps draft render with _draft output suffix")
+    parser.add_argument("--manim-scenes", action="store_true", help="Render Manim scenes for scenes with renderer='manim'")
     args = parser.parse_args()
     run_pipeline(
         topic=args.topic,
@@ -202,6 +276,7 @@ def main() -> None:
         clips_dir=Path(args.clips) if args.clips else None,
         character_override=args.character,
         draft=bool(args.draft),
+        manim_scenes=bool(args.manim_scenes),
     )
 
 

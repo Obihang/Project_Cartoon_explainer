@@ -2,6 +2,8 @@
 
 import ast
 import math
+import random
+import re
 import subprocess
 import textwrap
 import time
@@ -9,7 +11,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 import imageio_ffmpeg
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 
 def _hex_to_rgb(hex_color: str) -> tuple[int, int, int]:
@@ -420,13 +422,14 @@ def render_scene_keyframe(
     frame = Image.new("RGB", (width, height), bg_rgb)
     draw = ImageDraw.Draw(frame)
     accent = _hex_to_rgb(scene.get("accent_color", "#38BDF8"))
-    t_mid = dur * 0.55
+    t_mid = dur * 0.85
     _draw_background(draw, width, height, t_mid, accent)
 
     custom_fn = _compile_scene_drawer(scene.get("draw_code", ""), width, height, fonts, scene_dur=dur)
     if custom_fn is not None:
         try:
             fx = _make_fx(draw, fonts)
+            fx["label"] = lambda *args, **kwargs: None
             custom_fn(draw, t_mid, dur, width, height, fx)
         except Exception:
             _render_fallback_visuals(draw, scene, t_mid, dur, width, height, fonts)
@@ -445,6 +448,7 @@ def _open_clip_stream(
     height: int,
     fps: int,
     duration: float,
+    trim_start_sec: float = 0.0,
 ) -> subprocess.Popen:
     """Stream looped, crop-to-fill RGB24 frames from a Google Flow / custom video clip."""
     vf = f"scale={width}:{height}:force_original_aspect_ratio=increase,crop={width}:{height},fps={fps}"
@@ -454,6 +458,10 @@ def _open_clip_stream(
         "-1",
         "-i",
         str(clip_path),
+    ]
+    if trim_start_sec > 0.0:
+        cmd.extend(["-ss", f"{trim_start_sec:.3f}"])
+    cmd.extend([
         "-t",
         f"{duration + 0.5:.2f}",
         "-vf",
@@ -463,7 +471,7 @@ def _open_clip_stream(
         "-pix_fmt",
         "rgb24",
         "-",
-    ]
+    ])
     return subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
 
 
@@ -487,6 +495,38 @@ def _close_clip_stream(proc: subprocess.Popen | None) -> None:
             pass
 
 
+def _add_sprite_outline(sprite: Image.Image, radius: int = 3) -> Image.Image:
+    """Add a thin white outline around an RGBA character sprite."""
+    alpha = sprite.getchannel("A")
+    dilated = alpha.filter(ImageFilter.MaxFilter(radius * 2 + 1))
+    outline_img = Image.new("RGBA", sprite.size, (255, 255, 255, 0))
+    outline_img.putalpha(dilated)
+    outline_img.alpha_composite(sprite)
+    return outline_img
+
+
+def _build_blink_times(scene_idx: int, scene_dur: float, blink_interval: float, randomized: bool) -> list[float]:
+    """Build blink start times (in scene-relative seconds) for a scene."""
+    rng = random.Random(scene_idx + 1)
+    times: list[float] = []
+    t_cur = 0.8 if randomized else blink_interval
+    while t_cur < scene_dur:
+        times.append(t_cur)
+        jitter = rng.uniform(-1.0, 1.0) if randomized else 0.0
+        t_cur += max(1.2, blink_interval + jitter)
+    return times
+
+
+def _active_word_clean(words: list[dict] | None, t: float) -> str:
+    """Return the normalized active spoken word at timestamp t, or empty string."""
+    if not words:
+        return ""
+    for w in words:
+        if w["start"] - 0.05 <= t <= w["end"] + 0.05:
+            return re.sub(r"[^a-zA-Z0-9'-]+", "", w["word"]).lower()
+    return ""
+
+
 def render_animated_video(
     plan: dict[str, Any],
     scene_timings: list[tuple[float, float]],
@@ -504,6 +544,13 @@ def render_animated_video(
     scene_clip_paths: list[Path | None] | None = None,
     speech_bubble_enabled: bool = False,
     resolution: tuple[int, int] | None = None,
+    flow_trim_start_sec: float = 0.0,
+    flow_crossfade_sec: float = 0.0,
+    char_pop_in: bool = True,
+    char_breathing: bool = True,
+    char_random_blink: bool = True,
+    char_emphasis_bounce: bool = True,
+    char_outline: bool = True,
 ) -> Path:
     """Render all scenes + lip-synced cartoon character directly into an MP4 via FFmpeg."""
     width, height = resolution if resolution else ((1080, 1920) if aspect_ratio == "9:16" else (1920, 1080))
@@ -567,6 +614,17 @@ def render_animated_video(
     frame_byte_size = width * height * 3
     clip_proc: subprocess.Popen | None = None
     current_clip_idx = -1
+    prev_scene_last_frame: Image.Image | None = None
+    last_stage_frame: Image.Image | None = None
+    scene_blink_times = [
+        _build_blink_times(
+            i,
+            max(0.5, scene_timings[i][1] - scene_timings[i][0]) if i < len(scene_timings) else 5.0,
+            blink_interval,
+            char_random_blink,
+        )
+        for i in range(len(scenes))
+    ]
 
     try:
         for f_idx in range(total_frames):
@@ -585,6 +643,8 @@ def render_animated_video(
             if active_idx != current_clip_idx:
                 _close_clip_stream(clip_proc)
                 clip_proc = None
+                if current_clip_idx >= 0 and last_stage_frame is not None:
+                    prev_scene_last_frame = last_stage_frame.copy()
                 current_clip_idx = active_idx
                 print(f"      Rendering scene {active_idx + 1}/{len(scenes)}...")
                 clip_path = (
@@ -593,7 +653,15 @@ def render_animated_video(
                     else None
                 )
                 if clip_path and clip_path.exists():
-                    clip_proc = _open_clip_stream(ffmpeg_exe, clip_path, width, height, fps, scene_dur)
+                    clip_proc = _open_clip_stream(
+                        ffmpeg_exe,
+                        clip_path,
+                        width,
+                        height,
+                        fps,
+                        scene_dur,
+                        trim_start_sec=flow_trim_start_sec,
+                    )
 
             accent = _hex_to_rgb(scene["accent_color"])
             used_clip = False
@@ -625,11 +693,22 @@ def render_animated_video(
                 else:
                     _render_fallback_visuals(draw, scene, t_scene, scene_dur, width, height, fonts)
 
+            if (
+                flow_crossfade_sec > 0.0
+                and active_idx > 0
+                and t_scene < flow_crossfade_sec
+                and prev_scene_last_frame is not None
+            ):
+                frame = Image.blend(prev_scene_last_frame, frame, _clamp(t_scene / flow_crossfade_sec))
+                draw = ImageDraw.Draw(frame)
+
+            last_stage_frame = frame
+
             if character_enabled and sprites:
                 emotion = scene.get("emotion", "explaining")
                 mouth_code = viseme_timeline[min(f_idx, len(viseme_timeline) - 1)]
                 mouth = sprites.get(f"mouth_{mouth_code}") or sprites.get("mouth_X")
-                is_blinking = (t % blink_interval) < 0.14
+                is_blinking = any(bt <= t_scene < bt + 0.14 for bt in scene_blink_times[active_idx])
 
                 if "body" in sprites:
                     emotion_map = {
@@ -659,12 +738,51 @@ def render_animated_video(
                         speech_text = _active_speech_chunk(words, t, scene.get("narration", ""))
                         _draw_speech_bubble(draw, speech_text, cx, cy, char_size, char_position, width, fonts["small"], accent)
 
-                    frame_rgba = frame.convert("RGBA")
-                    frame_rgba.alpha_composite(body, (cx, cy))
+                    char_canvas = Image.new("RGBA", (char_size, char_size), (0, 0, 0, 0))
+                    char_canvas.alpha_composite(body, (0, 0))
                     if eyes is not None:
-                        frame_rgba.alpha_composite(eyes, (cx, cy))
+                        char_canvas.alpha_composite(eyes, (0, 0))
                     if mouth is not None:
-                        frame_rgba.alpha_composite(mouth, (cx, cy))
+                        char_canvas.alpha_composite(mouth, (0, 0))
+
+                    if char_outline:
+                        char_canvas = _add_sprite_outline(char_canvas, radius=max(2, int(3 * scale)))
+
+                    sx, sy, angle = 1.0, 1.0, 0.0
+                    if char_pop_in and t_scene < 0.35:
+                        if t_scene < 0.22:
+                            pop = 0.85 + (1.06 - 0.85) * _ease_out_cubic(t_scene / 0.22)
+                        else:
+                            pop = 1.06 - (1.06 - 1.0) * _ease_out_cubic((t_scene - 0.22) / 0.13)
+                        sx *= pop
+                        sy *= pop
+
+                    if char_breathing:
+                        breath = 1.0 + 0.015 * math.sin(t * 2.4)
+                        sx *= breath
+                        sy *= breath
+                        angle = 1.5 * math.sin(t * 1.6)
+
+                    if char_emphasis_bounce:
+                        emphasis_set = {str(w).lower() for w in (scene.get("emphasis_words") or [])}
+                        active_w = _active_word_clean(words, t)
+                        if active_w and active_w in emphasis_set:
+                            squash = 0.07 * math.sin(t * 18.0)
+                            sy *= 1.0 + squash
+                            sx *= 1.0 - squash * 0.6
+
+                    if abs(sx - 1.0) > 1e-3 or abs(sy - 1.0) > 1e-3:
+                        nw = max(1, int(round(char_size * sx)))
+                        nh = max(1, int(round(char_size * sy)))
+                        char_canvas = char_canvas.resize((nw, nh), Image.Resampling.BILINEAR)
+                    if abs(angle) > 1e-2:
+                        char_canvas = char_canvas.rotate(angle, resample=Image.Resampling.BILINEAR, expand=True)
+
+                    paste_x = cx + (char_size - char_canvas.width) // 2
+                    paste_y = cy + (char_size - char_canvas.height) // 2
+
+                    frame_rgba = frame.convert("RGBA")
+                    frame_rgba.alpha_composite(char_canvas, (paste_x, paste_y))
                     frame = frame_rgba.convert("RGB")
 
             proc.stdin.write(frame.tobytes())

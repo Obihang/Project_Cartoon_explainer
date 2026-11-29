@@ -22,8 +22,11 @@ Return ONLY valid JSON matching this schema:
       "narration": "1 to 2 crisp, conversational spoken sentences explaining this part.",
       "emotion": "explaining",
       "heading": "Internal label only",
-      "flow_prompt": "Detailed 4-5 sentence visual prompt for Google Flow / Veo describing exact objects, shapes, colors, lighting, camera movement, and continuous animation in a clean 2D cartoon science explainer style (leaving bottom-right clear, zero text/letters).",
+      "flow_prompt": "Detailed 4-5 sentence visual prompt for Google Flow / Veo describing exact objects, shapes, colors, lighting, camera movement, and continuous animation in a clean 2D cartoon science explainer style (zero text/letters).",
       "accent_color": "#38BDF8",
+      "emphasis_words": ["key1", "key2"],
+      "renderer": "python",
+      "manim_template": "",
       "visual_type": "concept_flow",
       "items": ["Fallback 1", "Fallback 2"],
       "draw_code": "def draw_scene(draw, t, dur, w, h, fx):\n    # Custom Pillow + math animation code here\n    pass"
@@ -49,6 +52,8 @@ CRITICAL RULES for `draw_code`:
    - `fx["arrow"](x1, y1, x2, y2, color_rgb, progress=1.0)` -> animated force/motion arrow
 6. All coordinates passed to `draw.*` or `fx[...]` MUST be `int(...)` or `float(...)`—never `None` or out-of-order `(x1 < x0)`.
 7. "emotion" MUST be one of: "explaining", "excited", "thinking", "pointing", "confused".
+8. "emphasis_words" MUST be a list of up to 3 key words from that scene's narration.
+9. "renderer" MUST be "manim", "flow", or "python". Choose "manim" with "manim_template" ("diamond_lattice", "graphite_layers", or "bonds_compare") ONLY when the scene shows crystal/lattice/layer/bond structure that one of those templates matches; otherwise use "flow" for atmospheric visuals or "python" for custom 2D diagrams.
 """
 
 
@@ -65,6 +70,8 @@ def _normalize_plan(raw: dict[str, Any], topic: str, max_scenes: int) -> dict[st
     """Validate and normalize scene plan fields with safe defaults."""
     valid_emotions = {"explaining", "excited", "thinking", "pointing", "confused"}
     valid_visuals = {"concept_flow", "comparison", "diagram_nodes", "highlight_text"}
+    valid_renderers = {"flow", "manim", "python"}
+    valid_manim_templates = {"diamond_lattice", "graphite_layers", "bonds_compare"}
 
     scenes = []
     for idx, scene in enumerate((raw.get("scenes") or [])[:max_scenes], start=1):
@@ -83,6 +90,18 @@ def _normalize_plan(raw: dict[str, Any], topic: str, max_scenes: int) -> dict[st
         accent = str(scene.get("accent_color") or "#38BDF8")
         if not re.match(r"^#[0-9A-Fa-f]{6}$", accent):
             accent = "#38BDF8"
+        raw_emphasis = scene.get("emphasis_words") or []
+        emphasis_words = [
+            w for w in (re.sub(r"[^a-zA-Z0-9'-]+", "", str(x)).lower() for x in raw_emphasis) if w
+        ][:3]
+        renderer = str(scene.get("renderer") or "python").strip().lower()
+        if renderer not in valid_renderers:
+            renderer = "python"
+        manim_template = str(scene.get("manim_template") or "").strip().lower()
+        if manim_template not in valid_manim_templates:
+            manim_template = ""
+        if renderer == "manim" and not manim_template:
+            renderer = "python"
 
         scenes.append(
             {
@@ -94,6 +113,9 @@ def _normalize_plan(raw: dict[str, Any], topic: str, max_scenes: int) -> dict[st
                 "flow_prompt": str(scene.get("flow_prompt") or "").strip(),
                 "items": items[:4],
                 "accent_color": accent,
+                "emphasis_words": emphasis_words,
+                "renderer": renderer,
+                "manim_template": manim_template,
                 "draw_code": str(scene.get("draw_code") or "").strip(),
             }
         )

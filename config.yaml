@@ -22,10 +22,12 @@ stt:
 
 subtitles:
   enabled: true
-  words_per_line: 4
+  words_per_line: 3
   font_size: 56
   primary_color: "&H00FFFFFF"   # White
   highlight_color: "&H0000D4FF" # Gold/Yellow highlight
+  margin_v_ratio: 0.27        # Vertical margin as fraction of video height
+  boxed: false                # True = ASS BorderStyle=3 semi-transparent black box
 
 character:
   enabled: true
@@ -33,9 +35,23 @@ character:
   position: "bottom_right"    # "bottom_right" or "bottom_left"
   blink_interval_sec: 3.5
   speech_bubble: false        # Opt-in cartoon speech bubble (false = subtitles only)
+  pop_in: true                # Scale pop-in at each scene start
+  breathing: true             # Gentle breathing scale and sway rotation
+  random_blink: true          # Randomize blink timing per scene
+  emphasis_bounce: true       # Squash-and-stretch on scene emphasis_words
+  outline: true               # Thin white outline around character sprite
 
 audio:
   bgm_volume: 0.12
+
+flow:
+  style: "flat2d"             # "flat2d" or "cinematic3d"
+  trim_start_sec: 0.7         # Skip initial settle frames of each Flow clip
+  crossfade_sec: 0.3          # Crossfade duration between consecutive scenes
+
+manim:
+  enabled: false              # Set true or pass --manim-scenes to render Manim scenes
+  quality: "high"
 
 paths:
   workspace_dir: "workspace"

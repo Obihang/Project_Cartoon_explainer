@@ -1,0 +1,2 @@
+# Optional Manim Community Edition dependency (requires system pkg-config, libcairo2-dev, libpango1.0-dev on Linux)
+manim==0.22.1

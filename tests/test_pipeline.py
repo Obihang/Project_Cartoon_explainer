@@ -1,13 +1,19 @@
 """Unit tests for planner normalization, AST safety checks, lip-sync smoothing, and TTS caching."""
 
+import importlib.util
 import json
+from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
 import src.lipsync as lipsync
 import src.tts_engine as tts_engine
+from main import select_scene_clip_sources
 from src.animator import _compile_scene_drawer, _load_font, _validate_draw_code_ast
+from src.flow_hybrid import build_scene_flow_prompt, format_style_bible_text
 from src.lipsync import _smooth_visemes
 from src.planner import _normalize_plan
+from src.stt_subtitles import write_animated_ass_subtitles
 
 
 def test_normalize_plan_defaults_and_filtering():
@@ -134,3 +140,128 @@ def test_compile_scene_drawer_allows_set():
     )
     fn = _compile_scene_drawer(code, 540, 960, fonts, scene_dur=4.0)
     assert callable(fn)
+
+
+def test_style_bible_template_building():
+    bible = {
+        "look": "Vibrant science vector style",
+        "palette": ["#0F172A", "#38BDF8"],
+        "objects": {"carbon_atom": "Glowing cyan sphere"},
+        "camera": "Steady centered shot",
+    }
+    sb_2d = format_style_bible_text(bible, flow_style="flat2d")
+    sb_3d = format_style_bible_text(bible, flow_style="cinematic3d")
+    assert "flat-shaded" in sb_2d
+    assert "3D Pixar-like" in sb_3d
+
+    prompt = build_scene_flow_prompt(
+        style_bible_text=sb_2d,
+        scene_spec={"subject": "Four carbon spheres", "actions": "0-2s: Snap together. 2-4s: Pulse."},
+        duration=4.0,
+        aspect_ratio="9:16",
+    )
+    assert sb_2d in prompt
+    assert "upper 65% of the frame, centered; bottom 30% empty background" in prompt
+    assert "No text, letters, or labels" in prompt
+    assert "bottom-right" not in prompt.lower()
+
+
+def test_subtitle_margin_and_boxed_style(tmp_path):
+    words = [
+        {"word": "Carbon", "start": 0.0, "end": 0.4},
+        {"word": "forms", "start": 0.4, "end": 0.8},
+        {"word": "diamond.", "start": 0.8, "end": 1.2},
+    ]
+    ass_plain = write_animated_ass_subtitles(
+        words=words,
+        output_ass=tmp_path / "plain.ass",
+        video_width=1080,
+        video_height=1920,
+        margin_v_ratio=0.27,
+        boxed=False,
+    ).read_text(encoding="utf-8")
+    expected_margin = int(1920 * 0.27)
+    assert f",1,4,2,2,40,40,{expected_margin},1" in ass_plain
+
+    ass_boxed = write_animated_ass_subtitles(
+        words=words,
+        output_ass=tmp_path / "boxed.ass",
+        video_width=1080,
+        video_height=1920,
+        margin_v_ratio=0.27,
+        boxed=True,
+    ).read_text(encoding="utf-8")
+    assert f",3,8,0,2,40,40,{expected_margin},1" in ass_boxed
+
+
+def test_normalize_plan_emphasis_words():
+    raw = {
+        "title": "Test",
+        "scenes": [
+            {
+                "id": 1,
+                "narration": "Diamond is rigid while graphite slides.",
+                "emotion": "explaining",
+                "emphasis_words": ["Diamond!", "RIGID", "graphite", "extra_fourth"],
+            }
+        ],
+    }
+    plan = _normalize_plan(raw, topic="Carbon", max_scenes=4)
+    assert plan["scenes"][0]["emphasis_words"] == ["diamond", "rigid", "graphite"]
+
+
+def test_normalize_plan_renderer_and_manim_template():
+    raw = {
+        "title": "Test",
+        "scenes": [
+            {"id": 1, "narration": "Diamond lattice.", "renderer": "manim", "manim_template": "diamond_lattice"},
+            {"id": 2, "narration": "Bad template.", "renderer": "manim", "manim_template": "invalid_tpl"},
+            {"id": 3, "narration": "Bad renderer.", "renderer": "unreal", "manim_template": "graphite_layers"},
+            {"id": 4, "narration": "Flow scene.", "renderer": "flow"},
+        ],
+    }
+    plan = _normalize_plan(raw, topic="Carbon", max_scenes=4)
+    assert plan["scenes"][0]["renderer"] == "manim"
+    assert plan["scenes"][0]["manim_template"] == "diamond_lattice"
+    assert plan["scenes"][1]["renderer"] == "python"
+    assert plan["scenes"][1]["manim_template"] == ""
+    assert plan["scenes"][2]["renderer"] == "python"
+    assert plan["scenes"][2]["manim_template"] == "graphite_layers"
+    assert plan["scenes"][3]["renderer"] == "flow"
+
+
+def test_select_scene_clip_sources():
+    scenes = [
+        {"id": 1, "renderer": "manim", "manim_template": "diamond_lattice"},
+        {"id": 2, "renderer": "flow"},
+        {"id": 3, "renderer": "python"},
+    ]
+    m1 = Path("manim_1.mp4")
+    f1, f2 = Path("flow_1.mp4"), Path("flow_2.mp4")
+
+    paths, labels = select_scene_clip_sources(
+        scenes,
+        flow_clips=[f1, f2, None],
+        manim_clips=[m1, None, None],
+        manim_enabled=True,
+    )
+    assert labels == ["manim", "flow", "python"]
+    assert paths == [m1, f2, None]
+
+    # When Manim is disabled, a Flow clip still does NOT override a renderer="manim" scene
+    paths2, labels2 = select_scene_clip_sources(
+        scenes,
+        flow_clips=[f1, f2, None],
+        manim_clips=[None, None, None],
+        manim_enabled=False,
+    )
+    assert labels2 == ["python", "flow", "python"]
+    assert paths2 == [None, f2, None]
+
+
+@pytest.mark.skipif(importlib.util.find_spec("manim") is None, reason="manim not installed")
+def test_manim_render_if_installed(tmp_path):
+    from src.manim_scenes.render import render_manim_scene
+
+    out = render_manim_scene("diamond_lattice", duration=2.0, out_path=tmp_path / "d.mp4", aspect="9:16", draft=True)
+    assert out.exists() and out.stat().st_size > 0

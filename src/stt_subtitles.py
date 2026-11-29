@@ -41,14 +41,20 @@ def write_animated_ass_subtitles(
     output_ass: Path,
     video_width: int,
     video_height: int,
-    words_per_line: int = 4,
+    words_per_line: int = 3,
     font_size: int = 56,
     primary_color: str = "&H00FFFFFF",
     highlight_color: str = "&H0000D4FF",
+    margin_v_ratio: float = 0.27,
+    boxed: bool = False,
 ) -> Path:
     """Create an ASS subtitle file that highlights the currently spoken word."""
-    margin_v = int(video_height * 0.14) if video_height > video_width else int(video_height * 0.08)
+    margin_v = int(video_height * margin_v_ratio)
     align = 2  # Bottom center (clear of bottom-right character when scaled nicely)
+    border_style = 3 if boxed else 1
+    outline_size = 8 if boxed else 4
+    shadow_size = 0 if boxed else 2
+    back_color = "&H80000000"
 
     header = f"""[Script Info]
 ScriptType: v4.00+
@@ -59,7 +65,7 @@ ScaledBorderAndShadow: yes
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Default,DejaVu Sans,{font_size},{primary_color},{highlight_color},&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,4,2,{align},40,40,{margin_v},1
+Style: Default,DejaVu Sans,{font_size},{primary_color},{highlight_color},&H00000000,{back_color},-1,0,0,0,100,100,0,0,{border_style},{outline_size},{shadow_size},{align},40,40,{margin_v},1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text

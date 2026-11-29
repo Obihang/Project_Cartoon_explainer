@@ -1,4 +1,4 @@
-"""Google Flow hybrid mode: export preliminary keyframes + detailed prompts, and resolve downloaded Flow clips."""
+"""Google Flow hybrid mode: two-step style-bible prompt builder, keyframe export, and clip resolver."""
 
 import json
 import os
@@ -10,75 +10,168 @@ from google.genai import types
 
 from src.animator import render_scene_keyframe
 
+STYLE_SENTENCES = {
+    "flat2d": (
+        "Clean 2D flat-shaded vector cartoon science explainer animation with crisp outlines, "
+        "soft rim lighting, and a deep slate-blue studio background."
+    ),
+    "cinematic3d": (
+        "Clean stylized 3D Pixar-like science explainer animation with soft studio volumetric lighting, "
+        "smooth subsurface shading, and a deep slate-blue studio background."
+    ),
+}
 
-def _expand_prompts_with_gemini(
+
+def format_style_bible_text(style_bible: dict[str, Any], flow_style: str = "flat2d") -> str:
+    """Format the style_bible JSON object into a single verbatim block reused in every scene prompt."""
+    style_key = flow_style if flow_style in STYLE_SENTENCES else "flat2d"
+    base_style = STYLE_SENTENCES[style_key]
+    look = str(style_bible.get("look") or "").strip()
+    palette = style_bible.get("palette") or ["#0F172A", "#38BDF8", "#FACC15", "#F8FAFC"]
+    palette_str = ", ".join(str(c) for c in palette) if isinstance(palette, list) else str(palette)
+    objects = style_bible.get("objects") or {}
+    if isinstance(objects, dict):
+        obj_str = "; ".join(f"{k}: {v}" for k, v in objects.items())
+    else:
+        obj_str = str(objects)
+    camera = str(style_bible.get("camera") or "smooth, steady studio camera with gentle push-in").strip()
+
+    parts = [f"Style Bible: {base_style}"]
+    if look:
+        parts.append(f"Look: {look}.")
+    parts.append(f"Palette: {palette_str}.")
+    if obj_str:
+        parts.append(f"Recurring objects: {obj_str}.")
+    parts.append(f"Camera: {camera}.")
+    return " ".join(parts)
+
+
+def build_scene_flow_prompt(
+    style_bible_text: str,
+    scene_spec: dict[str, Any],
+    duration: float,
+    aspect_ratio: str = "9:16",
+) -> str:
+    """Build a structured per-scene prompt from the verbatim style bible and scene spec."""
+    subject = str(scene_spec.get("subject") or scene_spec.get("narration") or "Clean science diagram").strip()
+    actions = str(
+        scene_spec.get("actions")
+        or f"0-2s: Main subject enters smoothly into center frame. 2-{max(3, int(round(duration)))}s: Key components animate continuously to show the concept."
+    ).strip()
+    composition = (
+        f"all subjects in the upper 65% of the frame, centered; bottom 30% empty background. "
+        f"Aspect ratio {aspect_ratio}."
+    )
+    return "\n".join(
+        [
+            style_bible_text,
+            f"Subject: {subject}",
+            f"Actions: {actions}",
+            f"Composition: {composition}",
+            "No text, letters, or labels.",
+        ]
+    )
+
+
+def _generate_style_bible(
     topic: str,
     scenes: list[dict[str, Any]],
-    aspect_ratio: str,
-) -> list[str]:
-    """Use Gemini to write rich, detailed, scene-by-scene Google Flow visual prompts."""
+    flow_style: str,
+) -> dict[str, Any]:
+    """Step A: single Gemini call returning a shared style_bible JSON object."""
+    fallback = {
+        "look": "Consistent cartoon science illustration with glowing energy accents",
+        "palette": ["#0F172A", "#38BDF8", "#A855F7", "#22C55E", "#F8FAFC"],
+        "objects": {
+            "primary_element": "Clean glowing 2D/3D spheres and crisp structural bonds",
+        },
+        "camera": "Smooth, steady centered framing with gentle slow push-in",
+    }
     key = os.environ.get("GEMINI_API_KEY", "").strip()
     if not key:
-        return []
+        return fallback
 
-    scene_summaries = [
-        {
-            "id": s.get("id"),
-            "heading": s.get("heading", ""),
-            "narration": s.get("narration", ""),
-            "items": s.get("items", []),
-            "accent_color": s.get("accent_color", "#38BDF8"),
-        }
-        for s in scenes
-    ]
-    instruction = (
-        "You are an expert AI video prompt engineer for Google Flow (Veo 3.1). "
-        "For each scene, write a VERY DETAILED 4-6 sentence visual prompt describing: "
-        "1) Art style: clean 2D/2.5D stylized cartoon science explainer animation (crisp vector-like shading, soft rim lighting, deep slate-blue #0F172A studio background). "
-        "2) Exact visual subjects, geometry, colors, and spatial layout in the upper/center frame (leaving the bottom-right corner uncluttered for a cartoon narrator overlay). "
-        "3) Specific step-by-step motion from start to finish (e.g., atoms snapping into tetrahedral bonds, sheets gliding, camera gently pushing in, glowing energy pulses). "
-        "4) Explicit negative constraints at the end: NO text, NO letters, NO numbers, NO watermarks, NO random people/landscapes. "
-        f"Aspect ratio is {aspect_ratio}. Return ONLY a JSON array of strings, one prompt per scene in order."
+    style_desc = STYLE_SENTENCES.get(flow_style, STYLE_SENTENCES["flat2d"])
+    prompt = (
+        f"Create a unified visual style_bible JSON object for a multi-scene explainer on: {topic}.\n"
+        f"Target visual style: {style_desc}\n"
+        f"Scene narrations: {json.dumps([s.get('narration', '') for s in scenes])}\n"
+        'Return ONLY valid JSON: {"look": "...", "palette": ["#0F172A", ...], '
+        '"objects": {"object_name": "fixed visual description"}, "camera": "..."}'
     )
     client = genai.Client(api_key=key)
     for model in ("gemini-3.5-flash-lite", "gemini-3.6-flash", "gemini-3.8-flash"):
         try:
             resp = client.models.generate_content(
                 model=model,
-                contents=f"Topic: {topic}\nScenes:\n{json.dumps(scene_summaries, indent=2)}",
+                contents=prompt,
+                config=types.GenerateContentConfig(
+                    temperature=0.3,
+                    response_mime_type="application/json",
+                ),
+            )
+            data = json.loads(resp.text)
+            if isinstance(data, dict) and data.get("look"):
+                return data
+        except Exception:
+            continue
+    return fallback
+
+
+def _generate_scene_specs(
+    topic: str,
+    scenes: list[dict[str, Any]],
+    scene_timings: list[tuple[float, float]],
+    style_bible_text: str,
+) -> list[dict[str, Any]]:
+    """Step B: generate exact subject counts/geometry and time-coded actions per scene."""
+    fallback_specs = [
+        {
+            "subject": str(s.get("flow_prompt") or s.get("narration") or topic).strip(),
+            "actions": (
+                f"0-2s: Primary visual elements form cleanly in the upper-center frame. "
+                f"2-{max(3, int(round(scene_timings[i][1] - scene_timings[i][0])))}s: "
+                "Elements animate smoothly to illustrate the narration."
+            ),
+        }
+        for i, s in enumerate(scenes)
+    ]
+    key = os.environ.get("GEMINI_API_KEY", "").strip()
+    if not key:
+        return fallback_specs
+
+    scene_inputs = [
+        {
+            "id": s.get("id", i + 1),
+            "duration_sec": round(max(1.0, scene_timings[i][1] - scene_timings[i][0]), 1),
+            "narration": s.get("narration", ""),
+        }
+        for i, s in enumerate(scenes)
+    ]
+    instruction = (
+        "Given the shared Style Bible and scenes, return a JSON array with one object per scene: "
+        '[{"subject": "exact object counts, geometry, colors", '
+        '"actions": "0-2s: ... 2-4s: ... 4-6s: ..."}]. '
+        "Keep every subject centered in the upper 65% of the frame with zero text, letters, or labels."
+    )
+    client = genai.Client(api_key=key)
+    for model in ("gemini-3.5-flash-lite", "gemini-3.6-flash", "gemini-3.8-flash"):
+        try:
+            resp = client.models.generate_content(
+                model=model,
+                contents=f"Topic: {topic}\n{style_bible_text}\nScenes:\n{json.dumps(scene_inputs, indent=2)}",
                 config=types.GenerateContentConfig(
                     system_instruction=instruction,
-                    temperature=0.7,
+                    temperature=0.4,
                     response_mime_type="application/json",
                 ),
             )
             data = json.loads(resp.text)
             if isinstance(data, list) and len(data) == len(scenes):
-                return [str(p).strip() for p in data]
+                return data
         except Exception:
             continue
-    return []
-
-
-def _build_flow_prompt(scene: dict[str, Any], topic: str, expanded_prompt: str = "") -> str:
-    """Build a detailed, informative cartoon explainer prompt for Google Flow / Veo."""
-    if expanded_prompt:
-        return expanded_prompt
-    custom = str(scene.get("flow_prompt") or "").strip()
-    if custom and len(custom) > 120:
-        return custom
-    narration = str(scene.get("narration") or topic).strip()
-    heading = str(scene.get("heading") or "").strip()
-    accent = str(scene.get("accent_color") or "#38BDF8")
-    return (
-        f"Clean 2D/2.5D stylized cartoon science explainer animation on a deep slate-blue (#0F172A) studio background "
-        f"with subtle volumetric glow and {accent} rim lighting. "
-        f"Focus on the upper and center stage (keeping the bottom-right corner calm and uncluttered for an overlaid narrator): "
-        f"visually depict '{heading or topic}' — {narration} "
-        f"Use crisp, smooth vector-like cartoon shading, glowing molecular/physical elements, and continuous fluid motion "
-        f"with a gentle slow camera push-in from start to finish. "
-        f"No text, no letters, no numbers, no labels, no watermarks, no realistic humans or outdoor landscapes."
-    )
+    return fallback_specs
 
 
 def export_flow_package(
@@ -89,21 +182,28 @@ def export_flow_package(
     export_dir: Path,
     aspect_ratio: str = "9:16",
     bg_hex: str = "#0F172A",
+    flow_style: str = "flat2d",
 ) -> Path:
-    """Export per-scene preliminary keyframes and detailed copy-paste prompts for Google Flow."""
+    """Export per-scene preliminary keyframes, shared style bible, and structured prompts for Google Flow."""
     export_dir.mkdir(parents=True, exist_ok=True)
     clips_dir = export_dir / "clips"
     clips_dir.mkdir(parents=True, exist_ok=True)
 
     scenes = plan["scenes"]
-    need_expand = any(len(str(s.get("flow_prompt") or "").strip()) < 120 for s in scenes)
-    expanded = _expand_prompts_with_gemini(topic, scenes, aspect_ratio) if need_expand else []
+    style_bible = _generate_style_bible(topic, scenes, flow_style)
+    style_bible_text = format_style_bible_text(style_bible, flow_style=flow_style)
+    scene_specs = _generate_scene_specs(topic, scenes, scene_timings, style_bible_text)
 
     lines = [
         f"# Google Flow Prompts — {plan.get('title', topic)}",
         "",
-        f"**Topic:** {topic} | **Aspect Ratio:** `{aspect_ratio}`",
+        f"**Topic:** {topic} | **Aspect Ratio:** `{aspect_ratio}` | **Style:** `{flow_style}`",
         f"**Save downloaded Flow clips into:** `{clips_dir}` as `scene_1.mp4`, `scene_2.mp4`, etc.",
+        "",
+        "## Style Bible",
+        "```json",
+        json.dumps(style_bible, indent=2),
+        "```",
         "",
         "---",
         "",
@@ -111,6 +211,15 @@ def export_flow_package(
 
     for idx, scene in enumerate(scenes):
         sid = scene.get("id", idx + 1)
+        if str(scene.get("renderer") or "").lower() == "manim":
+            lines.extend(
+                [
+                    f"## Scene {sid} (Handled by Manim `{scene.get('manim_template', '')}` — skipped for Flow)",
+                    "",
+                ]
+            )
+            continue
+
         s_start, s_end = scene_timings[idx]
         dur = max(0.5, s_end - s_start)
         rec_len = "8s" if dur > 6.0 else ("6s" if dur > 4.0 else "4s")
@@ -124,8 +233,12 @@ def export_flow_package(
             bg_hex=bg_hex,
         )
 
-        exp = expanded[idx] if idx < len(expanded) else ""
-        prompt = _build_flow_prompt(scene, topic, expanded_prompt=exp)
+        prompt = build_scene_flow_prompt(
+            style_bible_text=style_bible_text,
+            scene_spec=scene_specs[idx],
+            duration=dur,
+            aspect_ratio=aspect_ratio,
+        )
         lines.extend(
             [
                 f"## Scene {sid} ({dur:.1f}s — pick `{rec_len}` in Flow | keyframe: `{keyframe_path.name}`)",

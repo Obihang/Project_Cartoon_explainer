@@ -38,6 +38,19 @@ Use `--draft` for fast half-resolution (`540x960` or `960x540`) 20 fps preview r
 python main.py --topic "How diamond and graphite are both pure carbon" --draft
 ```
 
+## Manim Scenes (Optional)
+
+Install Manim Community Edition (requires system `pkg-config`, `libcairo2-dev`, and `libpango1.0-dev` on Linux; no LaTeX required):
+```bash
+pip install -r requirements-manim.txt
+```
+
+Render Manim scenes (`diamond_lattice`, `graphite_layers`, `bonds_compare`) in draft mode, or combine them with Google Flow `--clips` for non-Manim scenes:
+```bash
+python main.py --topic "How diamond and graphite are both pure carbon" --manim-scenes --draft
+python main.py --topic "How diamond and graphite are both pure carbon" --plan "<work_dir>/scene_plan.json" --manim-scenes --clips "<work_dir>/flow_export/clips"
+```
+
 ## Running Tests
 
 ```bash
