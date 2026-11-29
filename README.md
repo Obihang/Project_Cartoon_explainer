@@ -30,3 +30,16 @@ Give it any topic and it produces a complete video with:
    python main.py --topic "How diamond and graphite are both pure carbon" --plan "<work_dir>/scene_plan.json" --clips "<work_dir>/flow_export/clips"
    ```
 5. Find your rendered video inside `final_results/`.
+
+## Draft Mode
+
+Use `--draft` for fast half-resolution (`540x960` or `960x540`) 20 fps preview renders saved with a `_draft` suffix:
+```bash
+python main.py --topic "How diamond and graphite are both pure carbon" --draft
+```
+
+## Running Tests
+
+```bash
+pytest
+```

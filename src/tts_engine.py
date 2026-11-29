@@ -1,6 +1,8 @@
 """Multi-engine TTS module supporting local Kokoro-ONNX and Edge-TTS fallback."""
 
 import asyncio
+import hashlib
+import shutil
 import urllib.request
 from pathlib import Path
 
@@ -91,19 +93,36 @@ def synthesize_scene_audio(
     edge_voice: str = "en-US-GuyNeural",
     speed: float = 1.05,
     models_dir: Path = Path("assets/models"),
+    cache_dir: Path | None = None,
 ) -> float:
-    """Generate a WAV file for a scene and return its exact duration in seconds."""
+    """Generate a WAV file for a scene (with optional SHA-1 disk cache) and return its duration."""
     output_wav.parent.mkdir(parents=True, exist_ok=True)
     chosen = engine.lower()
+    active_voice = kokoro_voice if chosen == "kokoro" else edge_voice
+    cache_key = hashlib.sha1(f"{text}|{chosen}|{active_voice}|{speed}".encode("utf-8")).hexdigest()
+
+    cached_wav: Path | None = None
+    if cache_dir is not None:
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        cached_wav = cache_dir / f"{cache_key}.wav"
+        if cached_wav.exists() and cached_wav.stat().st_size > 0:
+            shutil.copy2(cached_wav, output_wav)
+            print(f"      [TTS] cache hit ({cache_key[:8]})")
+            return float(sf.info(str(output_wav)).duration)
+        print(f"      [TTS] synthesizing ({cache_key[:8]})")
 
     if chosen == "kokoro":
         try:
-            return _synthesize_kokoro(text, output_wav, kokoro_voice, speed, models_dir)
+            dur = _synthesize_kokoro(text, output_wav, kokoro_voice, speed, models_dir)
         except Exception as exc:
             print(f"Kokoro TTS failed ({exc}); falling back to Edge-TTS...")
-            return _synthesize_edge(text, output_wav, edge_voice)
+            dur = _synthesize_edge(text, output_wav, edge_voice)
+    else:
+        dur = _synthesize_edge(text, output_wav, edge_voice)
 
-    return _synthesize_edge(text, output_wav, edge_voice)
+    if cached_wav is not None and output_wav.exists():
+        shutil.copy2(output_wav, cached_wav)
+    return dur
 
 
 def concatenate_wavs(wav_paths: list[Path], output_wav: Path, gap_sec: float = 0.25) -> list[tuple[float, float]]:

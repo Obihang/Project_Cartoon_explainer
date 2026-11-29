@@ -32,6 +32,7 @@ character:
   scale_height_ratio: 0.22    # Character height relative to video height
   position: "bottom_right"    # "bottom_right" or "bottom_left"
   blink_interval_sec: 3.5
+  speech_bubble: false        # Opt-in cartoon speech bubble (false = subtitles only)
 
 audio:
   bgm_volume: 0.12

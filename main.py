@@ -32,14 +32,19 @@ def run_pipeline(
     export_flow: bool = False,
     clips_dir: Path | None = None,
     character_override: str | None = None,
+    draft: bool = False,
 ) -> Path:
     load_dotenv()
     cfg = yaml.safe_load(config_path.read_text(encoding="utf-8"))
 
     video_cfg = cfg["video"]
     aspect = aspect_override or video_cfg.get("aspect_ratio", "9:16")
-    fps = int(video_cfg.get("fps", 30))
-    width, height = (1080, 1920) if aspect == "9:16" else (1920, 1080)
+    if draft:
+        fps = 20
+        width, height = (540, 960) if aspect == "9:16" else (960, 540)
+    else:
+        fps = int(video_cfg.get("fps", 30))
+        width, height = (1080, 1920) if aspect == "9:16" else (1920, 1080)
 
     paths_cfg = cfg["paths"]
     run_id = f"{datetime.now().strftime('%Y%m%d_%H%M%S')}_{_slugify(topic)}"
@@ -72,6 +77,7 @@ def run_pipeline(
 
     print("[3/6] Synthesizing scene voiceovers (TTS)...")
     tts_cfg = cfg["tts"]
+    tts_cache_dir = Path(paths_cfg["workspace_dir"]) / "cache" / "tts"
     scene_wavs: list[Path] = []
     for scene in plan["scenes"]:
         wav_path = work_dir / f"scene_{scene['id']}.wav"
@@ -82,6 +88,7 @@ def run_pipeline(
             kokoro_voice=tts_cfg.get("kokoro_voice", "af_heart"),
             edge_voice=tts_cfg.get("edge_voice", "en-US-GuyNeural"),
             speed=float(tts_cfg.get("speed", 1.05)),
+            cache_dir=tts_cache_dir,
         )
         print(f"      Scene {scene['id']} audio: {dur:.2f}s")
         scene_wavs.append(wav_path)
@@ -100,13 +107,14 @@ def run_pipeline(
             model_size=stt_cfg.get("model_size", "tiny"),
             compute_type=stt_cfg.get("compute_type", "int8"),
         )
+        sub_font_size = max(18, int(sub_cfg.get("font_size", 56) * (0.5 if draft else 1.0)))
         subtitle_ass = write_animated_ass_subtitles(
             words=words,
             output_ass=work_dir / "subtitles.ass",
             video_width=width,
             video_height=height,
             words_per_line=int(sub_cfg.get("words_per_line", 4)),
-            font_size=int(sub_cfg.get("font_size", 56)),
+            font_size=sub_font_size,
             primary_color=sub_cfg.get("primary_color", "&H00FFFFFF"),
             highlight_color=sub_cfg.get("highlight_color", "&H0000D4FF"),
         )
@@ -146,18 +154,21 @@ def run_pipeline(
         aspect_ratio=aspect,
         fps=fps,
         bg_hex=video_cfg.get("background_color", "#0F172A"),
-        char_scale_ratio=float(char_cfg.get("scale_height_ratio", 0.36)),
+        char_scale_ratio=float(char_cfg.get("scale_height_ratio", 0.22)),
         char_position=char_cfg.get("position", "bottom_right"),
         blink_interval=float(char_cfg.get("blink_interval_sec", 3.5)),
         character_enabled=bool(char_cfg.get("enabled", True)),
         words=words,
         scene_clip_paths=scene_clip_paths,
+        speech_bubble_enabled=bool(char_cfg.get("speech_bubble", False)),
+        resolution=(width, height),
     )
 
     print("[6/6] Compositing final video with subtitles & audio...")
     bgm_files = list(Path(paths_cfg["bgm_dir"]).glob("*.mp3")) + list(Path(paths_cfg["bgm_dir"]).glob("*.wav"))
     bgm_file = bgm_files[0] if bgm_files else None
-    final_mp4 = output_dir / f"{run_id}.mp4"
+    suffix = "_draft" if draft else ""
+    final_mp4 = output_dir / f"{run_id}{suffix}.mp4"
     compose_final_video(
         video_path=raw_video,
         narration_wav=combined_wav,
@@ -180,6 +191,7 @@ def main() -> None:
     parser.add_argument("--export-flow", action="store_true", help="Export preliminary keyframes + prompts for Google Flow")
     parser.add_argument("--clips", default=None, help="Directory of Google Flow scene_1.mp4..scene_N.mp4 clips to composite")
     parser.add_argument("--character", default=None, help="Character pack name (e.g. scientist_1, mascot_1) or directory path")
+    parser.add_argument("--draft", action="store_true", help="Fast half-res 20fps draft render with _draft output suffix")
     args = parser.parse_args()
     run_pipeline(
         topic=args.topic,
@@ -189,6 +201,7 @@ def main() -> None:
         export_flow=bool(args.export_flow),
         clips_dir=Path(args.clips) if args.clips else None,
         character_override=args.character,
+        draft=bool(args.draft),
     )
 
 

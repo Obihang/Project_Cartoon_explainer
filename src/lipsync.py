@@ -61,12 +61,12 @@ def _analyze_amplitude_visemes(wav_path: Path, fps: int) -> list[str]:
     ref = max(ref, 1e-4)
 
     timeline: list[str] = []
-    for idx, (rms, zcr) in enumerate(zip(rms_list, zcr_list)):
+    for rms, zcr in zip(rms_list, zcr_list):
         norm = rms / ref
         if norm < 0.08:
             shape = "X"
         elif norm < 0.22:
-            shape = "A" if (idx % 2 == 0) else "B"
+            shape = "A"
         elif norm < 0.45:
             shape = "F" if zcr > 0.18 else "B"
         elif norm < 0.72:
@@ -78,6 +78,42 @@ def _analyze_amplitude_visemes(wav_path: Path, fps: int) -> list[str]:
     return timeline
 
 
+def _smooth_visemes(timeline: list[str], min_hold: int = 3) -> list[str]:
+    """Merge any non-silence mouth-shape run shorter than min_hold into the previous shape."""
+    if len(timeline) < min_hold:
+        return list(timeline)
+
+    runs: list[list] = []
+    for shape in timeline:
+        if runs and runs[-1][0] == shape:
+            runs[-1][1] += 1
+        else:
+            runs.append([shape, 1])
+
+    smoothed: list[list] = []
+    i = 0
+    while i < len(runs):
+        shape, length = runs[i]
+        if shape != "X" and length < min_hold:
+            if smoothed:
+                smoothed[-1][1] += length
+            elif i + 1 < len(runs):
+                runs[i + 1][1] += length
+            else:
+                smoothed.append([shape, length])
+        else:
+            if smoothed and smoothed[-1][0] == shape:
+                smoothed[-1][1] += length
+            else:
+                smoothed.append([shape, length])
+        i += 1
+
+    out: list[str] = []
+    for shape, length in smoothed:
+        out.extend([shape] * length)
+    return out
+
+
 def generate_viseme_timeline(wav_path: Path, fps: int = 30) -> list[str]:
     """Return a list of mouth shape codes ('X', 'A'..'F') per video frame."""
     info = sf.info(str(wav_path))
@@ -86,8 +122,8 @@ def generate_viseme_timeline(wav_path: Path, fps: int = 30) -> list[str]:
     rhubarb_bin = shutil.which("rhubarb")
     if rhubarb_bin:
         try:
-            return _analyze_rhubarb(wav_path, fps, duration, rhubarb_bin)
+            return _smooth_visemes(_analyze_rhubarb(wav_path, fps, duration, rhubarb_bin))
         except Exception as exc:
             print(f"Rhubarb failed ({exc}); using built-in CPU viseme analyzer.")
 
-    return _analyze_amplitude_visemes(wav_path, fps)
+    return _smooth_visemes(_analyze_amplitude_visemes(wav_path, fps))

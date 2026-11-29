@@ -1,8 +1,10 @@
 """Pure-Python 2D animated explainer renderer with custom per-scene animation support."""
 
+import ast
 import math
 import subprocess
 import textwrap
+import time
 from pathlib import Path
 from typing import Any, Callable
 
@@ -178,12 +180,88 @@ def _make_fx(draw: ImageDraw.ImageDraw, fonts: dict[str, Any]) -> dict[str, Any]
     }
 
 
-def _compile_scene_drawer(draw_code: str, width: int, height: int, fonts: dict[str, Any]) -> Callable | None:
+SAFE_BUILTINS = {
+    "range": range,
+    "len": len,
+    "min": min,
+    "max": max,
+    "abs": abs,
+    "int": int,
+    "float": float,
+    "round": round,
+    "sum": sum,
+    "enumerate": enumerate,
+    "zip": zip,
+    "list": list,
+    "tuple": tuple,
+    "dict": dict,
+    "sorted": sorted,
+    "pow": pow,
+    "divmod": divmod,
+    "bool": bool,
+    "str": str,
+    "reversed": reversed,
+    "any": any,
+    "all": all,
+    "isinstance": isinstance,
+}
+
+FORBIDDEN_CALLS = {
+    "open",
+    "exec",
+    "eval",
+    "compile",
+    "getattr",
+    "setattr",
+    "globals",
+    "locals",
+    "input",
+    "__import__",
+}
+
+
+def _validate_draw_code_ast(draw_code: str) -> str | None:
+    """Validate LLM-generated draw_code with AST; return rejection reason or None if safe."""
+    try:
+        tree = ast.parse(draw_code, mode="exec")
+    except SyntaxError as exc:
+        return f"syntax error: {exc}"
+
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            return "imports are not allowed in draw_code"
+        if isinstance(node, ast.While):
+            return "while loops are not allowed in draw_code"
+        if isinstance(node, ast.Name) and node.id.startswith("__"):
+            return f"dunder name '{node.id}' is not allowed"
+        if isinstance(node, ast.Attribute) and node.attr.startswith("__"):
+            return f"dunder attribute '{node.attr}' is not allowed"
+        if isinstance(node, ast.FunctionDef) and node.name.startswith("__"):
+            return f"dunder function '{node.name}' is not allowed"
+        if isinstance(node, ast.Call):
+            if isinstance(node.func, ast.Name) and node.func.id in FORBIDDEN_CALLS:
+                return f"call to '{node.func.id}' is not allowed"
+            if isinstance(node.func, ast.Attribute) and node.func.attr in FORBIDDEN_CALLS:
+                return f"call to '{node.func.attr}' is not allowed"
+    return None
+
+
+def _compile_scene_drawer(
+    draw_code: str,
+    width: int,
+    height: int,
+    fonts: dict[str, Any],
+    scene_dur: float = 5.0,
+) -> Callable | None:
     """Compile and smoke-test LLM-generated draw_scene() code; return None on any error."""
     if not draw_code or "def draw_scene" not in draw_code:
         return None
+    reason = _validate_draw_code_ast(draw_code)
+    if reason is not None:
+        print(f"Custom draw_code rejected ({reason}); using fallback diagram.")
+        return None
     try:
-        ns: dict[str, Any] = {"math": math}
+        ns: dict[str, Any] = {"math": math, "__builtins__": SAFE_BUILTINS}
         exec(compile(draw_code, "<scene_draw>", "exec"), ns)
         fn = ns.get("draw_scene")
         if not callable(fn):
@@ -191,8 +269,14 @@ def _compile_scene_drawer(draw_code: str, width: int, height: int, fonts: dict[s
         test_img = Image.new("RGB", (width, height), (15, 23, 42))
         test_draw = ImageDraw.Draw(test_img)
         fx = _make_fx(test_draw, fonts)
-        fn(test_draw, 0.1, 5.0, width, height, fx)
-        fn(test_draw, 4.0, 5.0, width, height, fx)
+        dur = max(0.5, float(scene_dur))
+        for frac in (0.0, 0.25, 0.5, 0.75, 1.0):
+            t0 = time.perf_counter()
+            fn(test_draw, dur * frac, dur, width, height, fx)
+            elapsed = time.perf_counter() - t0
+            if elapsed > 0.75:
+                print(f"Custom draw_code rejected (frame at t={dur * frac:.2f}s took {elapsed:.2f}s > 0.75s); using fallback diagram.")
+                return None
         return fn
     except Exception as exc:
         print(f"Custom draw_code failed smoke-test ({exc}); using fallback diagram.")
@@ -336,7 +420,7 @@ def render_scene_keyframe(
     t_mid = dur * 0.55
     _draw_background(draw, width, height, t_mid, accent)
 
-    custom_fn = _compile_scene_drawer(scene.get("draw_code", ""), width, height, fonts)
+    custom_fn = _compile_scene_drawer(scene.get("draw_code", ""), width, height, fonts, scene_dur=dur)
     if custom_fn is not None:
         try:
             fx = _make_fx(draw, fonts)
@@ -415,24 +499,34 @@ def render_animated_video(
     character_enabled: bool = True,
     words: list[dict] | None = None,
     scene_clip_paths: list[Path | None] | None = None,
+    speech_bubble_enabled: bool = False,
+    resolution: tuple[int, int] | None = None,
 ) -> Path:
     """Render all scenes + lip-synced cartoon character directly into an MP4 via FFmpeg."""
-    width, height = (1080, 1920) if aspect_ratio == "9:16" else (1920, 1080)
+    width, height = resolution if resolution else ((1080, 1920) if aspect_ratio == "9:16" else (1920, 1080))
     total_duration = scene_timings[-1][1] if scene_timings else 5.0
     total_frames = max(1, int(round(total_duration * fps)))
 
     bg_rgb = _hex_to_rgb(bg_hex)
+    scale = width / (1080.0 if aspect_ratio == "9:16" else 1920.0)
     fonts = {
-        "title": _load_font(48 if width == 1080 else 56, bold=True),
-        "body": _load_font(34 if width == 1080 else 38, bold=True),
-        "small": _load_font(24 if width == 1080 else 28, bold=True),
+        "title": _load_font(max(14, int((48 if aspect_ratio == "9:16" else 56) * scale)), bold=True),
+        "body": _load_font(max(12, int((34 if aspect_ratio == "9:16" else 38) * scale)), bold=True),
+        "small": _load_font(max(10, int((24 if aspect_ratio == "9:16" else 28) * scale)), bold=True),
     }
 
     scenes = plan["scenes"]
     compiled_drawers = [
-        _compile_scene_drawer(s.get("draw_code", ""), width, height, fonts)
-        for s in scenes
+        _compile_scene_drawer(
+            s.get("draw_code", ""),
+            width,
+            height,
+            fonts,
+            scene_dur=max(0.5, scene_timings[i][1] - scene_timings[i][0]) if i < len(scene_timings) else 5.0,
+        )
+        for i, s in enumerate(scenes)
     ]
+    scene_failed = [fn is None for fn in compiled_drawers]
 
     char_size = int(height * char_scale_ratio)
     sprites = _load_character_sprites(character_dir, char_size) if character_enabled else {}
@@ -462,7 +556,7 @@ def render_animated_video(
         "yuv420p",
         str(output_video),
     ]
-    proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
     solid_bg = Image.new("RGB", (width, height), bg_rgb)
     frame_byte_size = width * height * 3
     clip_proc: subprocess.Popen | None = None
@@ -513,11 +607,13 @@ def render_animated_video(
                 _draw_background(draw, width, height, t, accent)
 
                 custom_fn = compiled_drawers[active_idx]
-                if custom_fn is not None:
+                if not scene_failed[active_idx] and custom_fn is not None:
                     try:
                         fx = _make_fx(draw, fonts)
                         custom_fn(draw, t_scene, scene_dur, width, height, fx)
-                    except Exception:
+                    except Exception as exc:
+                        print(f"      Scene {active_idx + 1} draw_scene failed at t={t_scene:.2f}s ({exc}); using fallback diagram.")
+                        scene_failed[active_idx] = True
                         _render_fallback_visuals(draw, scene, t_scene, scene_dur, width, height, fonts)
                 else:
                     _render_fallback_visuals(draw, scene, t_scene, scene_dur, width, height, fonts)
@@ -534,6 +630,7 @@ def render_animated_video(
                         "excited": "happy",
                         "thinking": "thinking",
                         "pointing": "surprised",
+                        "confused": "sad",
                     }
                     pack_emotion = emotion_map.get(emotion, "neutral")
                     eye_state = "blink" if is_blinking else "open"
@@ -551,8 +648,9 @@ def render_animated_video(
                     cx = width - char_size - 24 if char_position == "bottom_right" else 24
                     cy = height - char_size + bob_y
 
-                    speech_text = _active_speech_chunk(words, t, scene.get("narration", ""))
-                    _draw_speech_bubble(draw, speech_text, cx, cy, char_size, char_position, width, fonts["small"], accent)
+                    if speech_bubble_enabled:
+                        speech_text = _active_speech_chunk(words, t, scene.get("narration", ""))
+                        _draw_speech_bubble(draw, speech_text, cx, cy, char_size, char_position, width, fonts["small"], accent)
 
                     frame_rgba = frame.convert("RGBA")
                     frame_rgba.alpha_composite(body, (cx, cy))
@@ -565,8 +663,13 @@ def render_animated_video(
             proc.stdin.write(frame.tobytes())
     finally:
         _close_clip_stream(clip_proc)
-        proc.stdin.close()
+        if proc.stdin is not None:
+            proc.stdin.close()
+        stderr_text = ""
+        if proc.stderr is not None:
+            stderr_text = proc.stderr.read().decode("utf-8", errors="replace")
         ret = proc.wait()
         if ret != 0:
-            raise RuntimeError(f"FFmpeg video encoding failed with exit code {ret}")
+            tail = "\n".join(stderr_text.splitlines()[-30:])
+            raise RuntimeError(f"FFmpeg video encoding failed with exit code {ret}:\n{tail}")
     return output_video

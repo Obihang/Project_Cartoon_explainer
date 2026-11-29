@@ -11,7 +11,7 @@ from google.genai import types
 DEFAULT_MODEL = "gemini-3.5-flash-lite"
 
 SYSTEM_PROMPT = """You are an expert 2D animated science & explainer video director.
-Given a topic, create a 4-scene animated video plan where EVERY scene has custom Python Pillow drawing code that visually animates the actual subject (e.g., atoms bonding, crystal lattices forming, sliding layers, moving particles, waves, gears, orbits)—NEVER boxes, bullet lists, or PowerPoint-style cards.
+Given a topic, create a {max_scenes}-scene animated video plan where EVERY scene has custom Python Pillow drawing code that visually animates the actual subject (e.g., atoms bonding, crystal lattices forming, sliding layers, moving particles, waves, gears, orbits)—NEVER boxes, bullet lists, or PowerPoint-style cards.
 
 Return ONLY valid JSON matching this schema:
 {
@@ -48,7 +48,7 @@ CRITICAL RULES for `draw_code`:
    - `fx["label"](cx, cy, text, color_rgb=(248,250,252), size="body")` -> crisp centered text ("title", "body", or "small")
    - `fx["arrow"](x1, y1, x2, y2, color_rgb, progress=1.0)` -> animated force/motion arrow
 6. All coordinates passed to `draw.*` or `fx[...]` MUST be `int(...)` or `float(...)`—never `None` or out-of-order `(x1 < x0)`.
-7. "emotion" MUST be one of: "explaining", "excited", "thinking", "pointing".
+7. "emotion" MUST be one of: "explaining", "excited", "thinking", "pointing", "confused".
 """
 
 
@@ -63,7 +63,7 @@ def _extract_json(text: str) -> dict[str, Any]:
 
 def _normalize_plan(raw: dict[str, Any], topic: str, max_scenes: int) -> dict[str, Any]:
     """Validate and normalize scene plan fields with safe defaults."""
-    valid_emotions = {"explaining", "excited", "thinking", "pointing"}
+    valid_emotions = {"explaining", "excited", "thinking", "pointing", "confused"}
     valid_visuals = {"concept_flow", "comparison", "diagram_nodes", "highlight_text"}
 
     scenes = []
@@ -125,28 +125,30 @@ def generate_scene_plan(
         "structures, and motion described in each scene's narration."
     )
 
-    candidate_models = [model] + [
-        m for m in ("gemini-3.5-flash-lite", "gemini-3.6-flash", "gemini-3.8-flash") if m != model
-    ]
+    system_instruction = SYSTEM_PROMPT.replace("{max_scenes}", str(max_scenes))
+    candidate_models = list(
+        dict.fromkeys([model, "gemini-3.5-flash-lite", "gemini-3.6-flash", "gemini-3.8-flash"])
+    )
     last_err: Exception | None = None
-    response = None
     for candidate in candidate_models:
-        try:
-            response = client.models.generate_content(
-                model=candidate,
-                contents=prompt,
-                config=types.GenerateContentConfig(
-                    system_instruction=SYSTEM_PROMPT,
-                    temperature=0.7,
-                    response_mime_type="application/json",
-                ),
-            )
-            break
-        except Exception as exc:
-            last_err = exc
-            print(f"Model '{candidate}' unavailable ({exc}); trying next free-tier model...")
-    if response is None:
-        raise RuntimeError(f"All Gemini free-tier models failed: {last_err}")
-
-    raw_plan = _extract_json(response.text)
-    return _normalize_plan(raw_plan, topic=topic, max_scenes=max_scenes)
+        for attempt in range(1, 4):  # initial call + up to 2 retries on JSON/validation errors
+            try:
+                response = client.models.generate_content(
+                    model=candidate,
+                    contents=prompt,
+                    config=types.GenerateContentConfig(
+                        system_instruction=system_instruction,
+                        temperature=0.4,
+                        response_mime_type="application/json",
+                    ),
+                )
+                raw_plan = _extract_json(response.text)
+                return _normalize_plan(raw_plan, topic=topic, max_scenes=max_scenes)
+            except (json.JSONDecodeError, ValueError, TypeError) as exc:
+                last_err = exc
+                print(f"Model '{candidate}' attempt {attempt}/3 returned invalid plan ({exc}); retrying...")
+            except Exception as exc:
+                last_err = exc
+                print(f"Model '{candidate}' unavailable ({exc}); trying next free-tier model...")
+                break
+    raise RuntimeError(f"All Gemini free-tier models failed: {last_err}")

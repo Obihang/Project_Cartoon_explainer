@@ -13,6 +13,7 @@ workspace/
 final_results/*.mp4
 final_results/*.mov
 assets/models/
+assets/character/*/composed/
 *.wav
 *.mp3
 *.srt

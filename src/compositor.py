@@ -62,5 +62,8 @@ def compose_final_video(
         ]
     )
 
-    subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    res = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+    if res.returncode != 0:
+        tail = "\n".join((res.stderr or "").splitlines()[-30:])
+        raise RuntimeError(f"FFmpeg compositing failed (exit {res.returncode}):\n{tail}")
     return output_mp4
